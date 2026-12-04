@@ -2,8 +2,8 @@
 
     from sfft.SpaceSFFTFlow import SpaceSFFT_Flow
 
-SpaceSFFT_Flow is sfft.SpaceSFFT, which runs either engine: engine='romanL2' (the default) or engine='legacy' (the release's own
-subtraction, sfft.legacy.SpaceSFFTFlow.SpaceSFFT_Flow).
+SpaceSFFT_Flow is sfft.SpaceSFFT, which runs either engine: engine='legacy' (the default: the release's own subtraction,
+sfft.legacy.SpaceSFFTFlow.SpaceSFFT_Flow) or engine='romanL2' (sfft.spaceflow.subtract.SpaceL2_Sub).
 """
 from .SpaceSFFT import SpaceSFFT
 

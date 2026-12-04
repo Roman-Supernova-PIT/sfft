@@ -1,7 +1,7 @@
 """betasfft: image subtraction with SFFT (Saccadic Fast Fourier Transform), with two engines.
 
-  sfft.SpaceSFFT  the subtraction of two Roman Space Telescope exposures by either engine, chosen with engine='romanL2' (the default)
-                  or engine='legacy'; sfft.SpaceSFFTFlow.SpaceSFFT_Flow is the same class under the release's name
+  sfft.SpaceSFFT  the subtraction of two Roman Space Telescope exposures by either engine, chosen with engine='legacy' (the default)
+                  or engine='romanL2'; sfft.SpaceSFFTFlow.SpaceSFFT_Flow is the same class under the release's name
   sfft.spaceflow  the romanL2 engine, for Roman WFI Level 2 exposures given as arrays: SpaceL2_Flow differences two exposures end to end,
                   through SpaceL2_Prep (input preparation, sfft.spaceflow.prep) and SpaceL2_Sub (resampling, matching and SFFT,
                   sfft.spaceflow.subtract)

@@ -13,8 +13,8 @@ engines.
     variance = sub.create_variance_image()
 
 The two engines:
-  'romanL2'  sfft.spaceflow.subtract.SpaceL2_Sub, the engine for Roman WFI Level 2 exposures (the default)
-  'legacy'   sfft.legacy.SpaceSFFTFlow.SpaceSFFT_Flow, the subtraction of the SFFT 1.6.4 release
+  'legacy'   sfft.legacy.SpaceSFFTFlow.SpaceSFFT_Flow, the subtraction of the SFFT 1.6.4 release (the default)
+  'romanL2'  sfft.spaceflow.subtract.SpaceL2_Sub, the engine for Roman WFI Level 2 exposures
 
 Both take the same constructor arguments, in the same order, and the same steps. SpaceSFFT builds the chosen engine and calls it: each step
 is the engine's step, and every attribute the engine sets (PixA_DIFF, PSF_Ctarget, op, hdr_target, ...) is read from and written to the
@@ -44,7 +44,7 @@ class SpaceSFFT:
     hdr_target, ..., RANDOM_SEED
         The arguments of SFFT 1.6.4's SpaceSFFT_Flow, in its order and with its defaults; their meaning for each engine is in that engine's
         class docstring (sfft.spaceflow.subtract.SpaceL2_Sub, sfft.legacy.SpaceSFFTFlow.SpaceSFFT_Flow).
-    engine : 'romanL2' or 'legacy', in any letter case, default 'romanL2'
+    engine : 'legacy' or 'romanL2', in any letter case, default 'legacy'
         The engine that does the subtraction.
     PSF_OVERSAMPLING, PSF_PIXEL_INTEGRATED, instrument : optional
         romanL2's own keywords (see SpaceL2_Sub); None leaves romanL2's default. The legacy engine refuses them (TypeError).
@@ -60,7 +60,7 @@ class SpaceSFFT:
     def __init__(self, hdr_target, hdr_object, target_skyrms, object_skyrms, PixA_target, PixA_object, PixA_targetVar, PixA_objectVar,
                  PixA_target_DMASK, PixA_object_DMASK, PSF_target, PSF_object, transpose=True, sci_is_target=True, GKerHW=9, KerPolyOrder=2,
                  BGPolyOrder=0, ConstPhotRatio=True, Consider_Matching_Kernel=False, BACKEND_4SUBTRACT="Cupy", CUDA_COMPILER="nvrtc",
-                 CUDA_DEVICE_4SUBTRACT="0", NUM_CPU_THREADS_4SUBTRACT=8, NUMBA_CACHE=True, RANDOM_SEED=10086, engine="romanL2",
+                 CUDA_DEVICE_4SUBTRACT="0", NUM_CPU_THREADS_4SUBTRACT=8, NUMBA_CACHE=True, RANDOM_SEED=10086, engine="legacy",
                  PSF_OVERSAMPLING=None, PSF_PIXEL_INTEGRATED=None, instrument=None):
         name = engine_name(engine)
         arguments = dict(hdr_target=hdr_target, hdr_object=hdr_object, target_skyrms=target_skyrms, object_skyrms=object_skyrms,

@@ -15,7 +15,7 @@ matched pair.
     score, variance = sub.create_score_image(), sub.create_variance_image()
 
 sfft.spaceflow.SpaceL2_Flow runs these steps in this order and writes the products. sfft reads no file: the caller reads both exposures (with
-snappl, or as in examples/read_roman_l2.py) and passes their arrays and what their files hold as keywords.
+snappl, or via sfft.spaceflow.utils.roman_l2) and passes their arrays and what their files hold as keywords.
 
 Stage 1 (the constructor and sub_arguments) works before the subtraction: each exposure's flux converted to MJy/sr, its sky removed, its
 unusable pixels marked (as NaN in the arrays handed over), and its PSF: the caller's (PSF_target, PSF_object), or STPSF's evaluated at the PSF
@@ -57,8 +57,8 @@ class SpaceL2_Prep:
         Samples per native pixel of the caller's PSFs, and whether they include the pixel's response (as in SpaceL2_Sub).
     PixA_target_BADMASK, PixA_target_SATMASK, PixA_target_JUMPMASK : 2-D bool, optional
         Unusable, saturated and cosmic-ray jump pixels (where dumo is not added).
-    PixA_target_DUMO, PixA_target_VARPOISSON : 2-D arrays, optional
-        The uniform-weight ramp fit minus the optimal-weight one (added to the data with add_dumo), and the Poisson variance (not used).
+    PixA_target_DUMO : 2-D array, optional
+        The uniform-weight ramp fit minus the optimal-weight one (added to the data with add_dumo).
     detector_target, filter_target : str, optional
         The detector and filter: needed for STPSF's PSF; two exposures of one detector share their outlier pixels; two filters given must match.
     conversion_megajanskys_target : float, optional
@@ -110,12 +110,11 @@ class SpaceL2_Prep:
     def __init__(self, PixA_target, PixA_object, PixA_targetVar, PixA_objectVar, wcs_target, wcs_object, *, PSF_target=None, PSF_object=None,
                  PSF_OVERSAMPLING=1, PSF_PIXEL_INTEGRATED=True, PixA_target_BADMASK=None, PixA_object_BADMASK=None, PixA_target_SATMASK=None,
                  PixA_object_SATMASK=None, PixA_target_JUMPMASK=None, PixA_object_JUMPMASK=None, PixA_target_DUMO=None, PixA_object_DUMO=None,
-                 PixA_target_VARPOISSON=None, PixA_object_VARPOISSON=None, detector_target=None, detector_object=None, filter_target=None,
-                 filter_object=None, conversion_megajanskys_target=None, conversion_megajanskys_object=None, pixel_area_sr_target=None,
-                 pixel_area_sr_object=None, is_surface_brightness_target=True, is_surface_brightness_object=True, name_target=None,
-                 name_object=None, subtract_sky=True, convert_units=True, instrument="Roman-WFI", cache_dir=None, psf=None, crop_px=None,
-                 crop_centre=None, sky_model="mesh", mesh_px=128, add_dumo=True, reject_outliers=True, wcs_position_type="chief-ray",
-                 wcs_gaussian_window_r50=None, nodes=5):
+                 detector_target=None, detector_object=None, filter_target=None, filter_object=None, conversion_megajanskys_target=None,
+                 conversion_megajanskys_object=None, pixel_area_sr_target=None, pixel_area_sr_object=None, is_surface_brightness_target=True,
+                 is_surface_brightness_object=True, name_target=None, name_object=None, subtract_sky=True, convert_units=True,
+                 instrument="Roman-WFI", cache_dir=None, psf=None, crop_px=None, crop_centre=None, sky_model="mesh", mesh_px=128, add_dumo=True,
+                 reject_outliers=True, wcs_position_type="chief-ray", wcs_gaussian_window_r50=None, nodes=5):
         from ..instruments import instrument_name
         from ..subtract.SpaceL2Sub import _per_side
         self.instrument = instrument_name(instrument)
@@ -131,14 +130,12 @@ class SpaceL2_Prep:
         exposures = dict(
             target=dict(image=PixA_target, variance=PixA_targetVar, wcs=wcs_target, psf=PSF_target, bad_mask=PixA_target_BADMASK,
                         saturated_mask=PixA_target_SATMASK, jump_mask=PixA_target_JUMPMASK, dumo=PixA_target_DUMO,
-                        var_poisson=PixA_target_VARPOISSON, detector=detector_target, filter_name=filter_target,
-                        conversion_megajanskys=conversion_megajanskys_target, pixel_area_sr=pixel_area_sr_target,
-                        is_surface_brightness=is_surface_brightness_target, name=name_target),
+                        detector=detector_target, filter_name=filter_target, conversion_megajanskys=conversion_megajanskys_target,
+                        pixel_area_sr=pixel_area_sr_target, is_surface_brightness=is_surface_brightness_target, name=name_target),
             object=dict(image=PixA_object, variance=PixA_objectVar, wcs=wcs_object, psf=PSF_object, bad_mask=PixA_object_BADMASK,
                         saturated_mask=PixA_object_SATMASK, jump_mask=PixA_object_JUMPMASK, dumo=PixA_object_DUMO,
-                        var_poisson=PixA_object_VARPOISSON, detector=detector_object, filter_name=filter_object,
-                        conversion_megajanskys=conversion_megajanskys_object, pixel_area_sr=pixel_area_sr_object,
-                        is_surface_brightness=is_surface_brightness_object, name=name_object))
+                        detector=detector_object, filter_name=filter_object, conversion_megajanskys=conversion_megajanskys_object,
+                        pixel_area_sr=pixel_area_sr_object, is_surface_brightness=is_surface_brightness_object, name=name_object))
         filters = sorted({str(e["filter_name"]) for e in exposures.values() if e["filter_name"] is not None})
         if len(filters) > 1:
             raise ValueError(f"the two exposures are in different filters, {filters}: difference one filter at a time")

@@ -87,13 +87,13 @@ def pair():
         jump[30, 30:40] = True
         out[side] = dict(image=star_image(tan_header(crval), stars, sigma, rng), variance=np.ones((N_PIXELS, N_PIXELS)),
                          header=tan_header(crval), bad=bad, saturated=np.zeros((N_PIXELS, N_PIXELS), bool), jump=jump,
-                         dumo=np.full((N_PIXELS, N_PIXELS), 0.5), var_poisson=np.ones((N_PIXELS, N_PIXELS)), psf=gaussian_psf(sigma))
+                         dumo=np.full((N_PIXELS, N_PIXELS), 0.5), psf=gaussian_psf(sigma))
     return out
 
 
 def all_inputs(e, side="target"):
     """Level2's keywords with every optional input of exposure e passed."""
-    return dict(side=side, bad_mask=e["bad"], saturated_mask=e["saturated"], jump_mask=e["jump"], dumo=e["dumo"], var_poisson=e["var_poisson"],
+    return dict(side=side, bad_mask=e["bad"], saturated_mask=e["saturated"], jump_mask=e["jump"], dumo=e["dumo"],
                 conversion_megajanskys=2.0, pixel_area_sr=float((0.11 / 206264.80624709636) ** 2), detector="WFI01", filter_name="F106")
 
 
@@ -143,7 +143,6 @@ MISSING = [
     ("saturated_mask", "no saturation mask (PixA_target_SATMASK)"),
     ("jump_mask", "no cosmic-ray jump mask (PixA_target_JUMPMASK) passed: dumo is added at every pixel"),
     ("dumo", "no dumo array (PixA_target_DUMO)"),
-    ("var_poisson", "no var_poisson array (PixA_target_VARPOISSON)"),
     ("conversion_megajanskys", "no flux conversion (conversion_megajanskys_target)"),
 ]
 
@@ -177,6 +176,17 @@ def test_no_missing_input_warning_when_everything_is_passed(pair):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         Level2(e["image"], e["variance"], e["header"], **all_inputs(e), **QUIET)
+    assert not [str(w.message) for w in caught if ": no " in str(w.message)]
+
+
+def test_add_dumo_false_does_not_warn_for_missing_dumo_or_jump_mask(pair):
+    e = pair["target"]
+    keywords = all_inputs(e)
+    keywords.pop("dumo")
+    keywords.pop("jump_mask")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        Level2(e["image"], e["variance"], e["header"], **keywords, **QUIET, add_dumo=False)
     assert not [str(w.message) for w in caught if ": no " in str(w.message)]
 
 
@@ -255,9 +265,8 @@ def prep_inputs(pair, psf=True):
     positional = (t["image"], o["image"], t["variance"], o["variance"], t["header"], o["header"])
     keywords = dict(PixA_target_BADMASK=t["bad"], PixA_object_BADMASK=o["bad"], PixA_target_SATMASK=t["saturated"],
                     PixA_object_SATMASK=o["saturated"], PixA_target_JUMPMASK=t["jump"], PixA_object_JUMPMASK=o["jump"],
-                    PixA_target_DUMO=t["dumo"], PixA_object_DUMO=o["dumo"], PixA_target_VARPOISSON=t["var_poisson"],
-                    PixA_object_VARPOISSON=o["var_poisson"], conversion_megajanskys_target=1.0, conversion_megajanskys_object=1.0,
-                    name_target="sci", name_object="ref", add_dumo=False, sky_model="constant")
+                    PixA_target_DUMO=t["dumo"], PixA_object_DUMO=o["dumo"], conversion_megajanskys_target=1.0,
+                    conversion_megajanskys_object=1.0, name_target="sci", name_object="ref", add_dumo=False, sky_model="constant")
     if psf:
         keywords.update(PSF_target=t["psf"], PSF_object=o["psf"])
     return positional, keywords
@@ -374,3 +383,69 @@ def test_stpsf_missing_says_how_to_install_it(pair, monkeypatch):
     positional, keywords = prep_inputs(pair, psf=False)
     with pytest.raises(ImportError, match=r"pip install 'sfft-romansnpit\[stpsf\]'"):
         SpaceL2_Prep(*positional, **keywords, detector_target="WFI01", filter_target="F106", detector_object="WFI01", filter_object="F106")
+
+
+# ----------------------------------------------------------------------------------------------------------------- Roman L2 ASDF utility
+def test_roman_l2_utils_missing_roman_datamodels_says_how_to_install_it(monkeypatch):
+    import importlib.util
+    from sfft.spaceflow.utils import bad_pixel_bits, read_cal_asdf
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "roman_datamodels" else real_find_spec(name, *a))
+    with pytest.raises(ImportError, match=r"pip install 'sfft-romansnpit\[roman\]'"):
+        bad_pixel_bits()
+    with pytest.raises(ImportError, match=r"pip install 'sfft-romansnpit\[roman\]'"):
+        read_cal_asdf("science_cal.asdf", "target")
+
+
+def test_roman_l2_utils_flow_inputs_and_example_reexport(pair, monkeypatch):
+    import importlib.util
+    import sys
+    import types
+    from sfft.spaceflow.utils import flow_inputs
+
+    class Flag:
+        def __init__(self, name, value):
+            self.name, self.value = name, value
+
+    flags = [Flag("DO_NOT_USE", 1), Flag("SATURATED", 2), Flag("JUMP_DET", 4), Flag("WARM", 8)]
+    dqflags = types.SimpleNamespace(pixel=type("PixelFlags", (), {
+        "__iter__": lambda self: iter(flags),
+        "__getitem__": lambda self, key: next(f for f in flags if f.name == key),
+    })())
+
+    def make_dm(path):
+        side = "target" if "sci" in path else "object"
+        e = pair[side]
+        dq = np.zeros(e["image"].shape, dtype=np.uint32)
+        dq[e["bad"]] |= 1
+        dq[e["saturated"]] |= 2
+        dq[e["jump"]] |= 4
+        meta = types.SimpleNamespace(
+            wcs=e["header"],
+            filename=os.path.basename(path),
+            ref_file=types.SimpleNamespace(flat="flat.asdf"),
+            cal_step=types.SimpleNamespace(flux="COMPLETE"),
+            instrument=types.SimpleNamespace(detector="WFI01", optical_element="F106"),
+            photometry=types.SimpleNamespace(conversion_megajanskys=2.0, pixel_area=float((0.11 / 206264.80624709636) ** 2)),
+        )
+        return types.SimpleNamespace(data=e["image"], err=np.sqrt(e["variance"]), dq=dq, dumo=e["dumo"], meta=meta)
+
+    fake_rdm = types.ModuleType("roman_datamodels")
+    fake_rdm.dqflags = dqflags
+    fake_rdm.open = make_dm
+    monkeypatch.setitem(sys.modules, "roman_datamodels", fake_rdm)
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object() if name == "roman_datamodels" else real_find_spec(name, *a))
+
+    inputs, keywords = flow_inputs("sci_cal.asdf", "ref_cal.asdf")
+    assert len(inputs) == 6
+    assert "PixA_target_VARPOISSON" not in keywords and "PixA_object_VARPOISSON" not in keywords
+    assert keywords["conversion_megajanskys_target"] == 1.0 and keywords["is_surface_brightness_target"] is True
+    assert np.array_equal(keywords["PixA_target_BADMASK"], pair["target"]["bad"])
+    assert np.array_equal(keywords["PixA_target_JUMPMASK"], pair["target"]["jump"])
+
+    example_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples", "read_roman_l2.py")
+    spec = importlib.util.spec_from_file_location("example_read_roman_l2", example_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.flow_inputs is flow_inputs

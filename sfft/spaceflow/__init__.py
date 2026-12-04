@@ -8,6 +8,7 @@
   subtract      the subtraction (SpaceL2_Sub): resampling with drizzle, PSF models on the target grid, cross-convolution, SFFT on a fit mask
                 (solve, with SFFT's refactored core in core), the score and variance images
   instruments   the instruments handled, named by the `instrument` keyword of the three classes (Roman WFI so far)
+  utils         optional helpers, including reading Roman WFI Level 2 `_cal.asdf` files via roman_datamodels (sfft.spaceflow.utils.roman_l2)
 
     from sfft.spaceflow import SpaceL2_Flow
     from sfft.spaceflow.prep import SpaceL2_Prep

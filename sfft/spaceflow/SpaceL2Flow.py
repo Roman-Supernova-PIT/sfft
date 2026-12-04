@@ -9,8 +9,8 @@ variance.
         record = flow.run()
         difference, score, variance = flow.difference, flow.score, flow.variance
 
-The target is the science exposure and the object the reference. sfft reads no file: the caller reads both exposures (with snappl, or as in
-examples/read_roman_l2.py) and passes their arrays, and what their files hold as keywords (SpaceL2_Prep's).
+The target is the science exposure and the object the reference. sfft reads no file: the caller reads both exposures (with snappl, or via
+sfft.spaceflow.utils.roman_l2) and passes their arrays, and what their files hold as keywords (SpaceL2_Prep's).
 
 run() goes through SpaceL2_Prep (sfft.spaceflow.prep) and SpaceL2_Sub (sfft.spaceflow.subtract) in their documented order: both exposures
 prepared, and the PSF source evaluated at the PSF nodes (SpaceL2_Prep); the reference resampled onto the science exposure's own pixels
@@ -78,7 +78,7 @@ class SpaceL2_Flow:
         Keyword options of the fit mask (SpaceL2_Prep.fit_mask, i.e. sfft.spaceflow.prep.flowmask.fit_mask_from_flow).
     **prep_options
         SpaceL2_Prep's other keyword inputs and options: the PSFs (PSF_target, PSF_object, PSF_OVERSAMPLING, PSF_PIXEL_INTEGRATED), the masks
-        and arrays (PixA_target_BADMASK, _SATMASK, _JUMPMASK, _DUMO, _VARPOISSON, and the object's), detector_target, filter_target,
+        and arrays (PixA_target_BADMASK, _SATMASK, _JUMPMASK, _DUMO, and the object's), detector_target, filter_target,
         conversion_megajanskys_target, pixel_area_sr_target, is_surface_brightness_target, name_target (and the object's), subtract_sky,
         convert_units, cache_dir, psf, crop_px, crop_centre, sky_model, mesh_px, add_dumo, reject_outliers, wcs_position_type,
         wcs_gaussian_window_r50, nodes. crop_px=N works on an N x N part of the science exposure, for a quick look.

@@ -11,9 +11,9 @@ DESCRIPTION = "Image Subtraction in Fourier Space"
 LONG_DESCRIPTION = open('README.rst').read()
 NAME = "sfft-romansnpit"
 AUTHOR = "Lei Hu"
-AUTHOR_EMAIL = "leihu@sas.upenn.edu"
+AUTHOR_EMAIL = "astroleihu@gmail.com"
 MAINTAINER = "Lei Hu"
-MAINTAINER_EMAIL = "leihu@sas.upenn.edu"
+MAINTAINER_EMAIL = "astroleihu@gmail.com"
 DOWNLOAD_URL = 'https://github.com/thomasvrussell/sfft'
 
 # betasfft: the MIT License (LICENSE). The package also ships SExtractor 2.28.0 in sfft/spaceflow/prep/_sextractor (GNU GPL v3 or later),
@@ -69,9 +69,10 @@ install_reqs = ['numpy',
                 'pyfftw>=0.12.0',
                 'drizzle>=3.0.0']
 
-# Optional: 'stpsf' for the romanL2 preparation's own STPSF PSFs (not needed with PSF_target / PSF_object), 'examples' for reading
-# Roman Level 2 files in examples/.
+# Optional: 'stpsf' for the romanL2 preparation's own STPSF PSFs (not needed with PSF_target / PSF_object), 'roman' (and 'examples')
+# for reading Roman Level 2 _cal.asdf files via sfft.spaceflow.utils.roman_l2 and examples/.
 extras_reqs = {'stpsf': ['stpsf>=2.1.0'],
+               'roman': ['roman_datamodels'],
                'examples': ['roman_datamodels']}
 
 setup(name=NAME,

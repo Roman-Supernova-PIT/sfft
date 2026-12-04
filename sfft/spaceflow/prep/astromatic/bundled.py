@@ -153,48 +153,48 @@ class BundledSExtractor:
 
     def _call(self, argv, inputs):
         """Runs the program with the input files as frames on standard input: (standard output, standard error, exit status)."""
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if sys.platform.startswith("linux"):
-            import fcntl
-            for stream in (proc.stdin, proc.stdout):
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            if sys.platform.startswith("linux"):
+                import fcntl
+                for stream in (proc.stdin, proc.stdout):
+                    try:
+                        fcntl.fcntl(stream.fileno(), 1031, 1 << 20)          # F_SETPIPE_SZ: 1 MiB pipes, fewer switches for the large images
+                    except OSError:
+                        pass
+            got = {}
+
+            def write():
                 try:
-                    fcntl.fcntl(stream.fileno(), 1031, 1 << 20)          # F_SETPIPE_SZ: 1 MiB pipes, fewer switches for the large images
-                except OSError:
-                    pass
-        got = {}
+                    proc.stdin.write(_MAGIC)
+                    for name, data in inputs.items():
+                        proc.stdin.write(f"{name} {len(data)}\n".encode())
+                        proc.stdin.write(data)
+                    proc.stdin.write(b"END\n")
+                except (BrokenPipeError, OSError):
+                    pass                                    # the program stopped early: its exit status and standard error say why
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
 
-        def write():
-            try:
-                proc.stdin.write(_MAGIC)
-                for name, data in inputs.items():
-                    proc.stdin.write(f"{name} {len(data)}\n".encode())
-                    proc.stdin.write(data)
-                proc.stdin.write(b"END\n")
-            except (BrokenPipeError, OSError):
-                pass                                    # the program stopped early: its exit status and standard error say why
-            finally:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
+            def read(stream, key):
+                got[key] = stream.read()
 
-        def read(stream, key):
-            got[key] = stream.read()
-
-        threads = [threading.Thread(target=write, daemon=True), threading.Thread(target=read, args=(proc.stdout, "out"), daemon=True),
-                   threading.Thread(target=read, args=(proc.stderr, "err"), daemon=True)]
-        for t in threads:
-            t.start()
-        try:
-            rc = proc.wait(timeout=self.timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            raise SExtractorError(f"SExtractor did not finish within {self.timeout} s")
-        finally:
+            threads = [threading.Thread(target=write, daemon=True), threading.Thread(target=read, args=(proc.stdout, "out"), daemon=True),
+                       threading.Thread(target=read, args=(proc.stderr, "err"), daemon=True)]
             for t in threads:
-                t.join(timeout=60)
-        return got.get("out", b""), got.get("err", b"").decode(errors="replace"), rc
+                t.start()
+            try:
+                rc = proc.wait(timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise SExtractorError(f"SExtractor did not finish within {self.timeout} s")
+            finally:
+                for t in threads:
+                    t.join(timeout=60)
+            return got.get("out", b""), got.get("err", b"").decode(errors="replace"), rc
 
     def run(self, path=None, image=None, header=None, ext=0, config=None, columns=None, checkimages=(), keep_workspace=False, weight=None):
         """SExtractor on an in-memory image (or a FITS path): the arguments and the result of SFFT 2.0's SExtractor.run. keep_workspace is

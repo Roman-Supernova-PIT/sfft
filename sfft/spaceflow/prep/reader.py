@@ -1,6 +1,6 @@
 """One Roman WFI Level 2 exposure prepared for the subtraction, from arrays: its image as a surface brightness in MJy/sr with the sky
 removed, its variance, its unusable and saturated pixels, the pixel areas from its WCS, and its WCS as a TAN-SIP header (what the resampling
-reads). sfft reads no file: the caller reads the exposure (with snappl, or as in examples/read_roman_l2.py) and passes its arrays.
+reads). sfft reads no file: the caller reads the exposure (with snappl, or via sfft.spaceflow.utils.roman_l2) and passes its arrays.
 
 The WCS is a gWCS (turned into a TAN-SIP header of degree 5) or a FITS header with its WCS (used as it is). A flat-fielded Level 2 holds a
 surface brightness already; an image of light per pixel (is_surface_brightness=False) is made one with its nominal over its actual pixel
@@ -191,10 +191,10 @@ def _positive_number(value, what):
     return v
 
 
-def missing_input_warnings(side, name, passed, convert_units=True):
+def missing_input_warnings(side, name, passed, convert_units=True, add_dumo=True):
     """One warning for each optional input of an exposure that was not passed, saying what is done without it. side: 'target' or
     'object' (the keywords' names); name: the exposure's name in messages; passed: {input: whether it was passed} for BADMASK, SATMASK,
-    JUMPMASK, DUMO, VARPOISSON and conversion_megajanskys."""
+    JUMPMASK, DUMO and conversion_megajanskys."""
     def say(text):
         warnings.warn(f"{name}: {text}", stacklevel=4)
 
@@ -202,16 +202,15 @@ def missing_input_warnings(side, name, passed, convert_units=True):
         say(f"no bad-pixel mask (PixA_{side}_BADMASK) passed: only pixels whose value or variance is not finite are unusable")
     if not passed["SATMASK"]:
         say(f"no saturation mask (PixA_{side}_SATMASK) passed: the fit mask does not keep saturated stars out")
-    if not passed["JUMPMASK"]:
-        if passed["DUMO"]:
-            say(f"no cosmic-ray jump mask (PixA_{side}_JUMPMASK) passed: dumo is added at every pixel where it is finite, cosmic-ray "
-                "pixels included")
-        else:
-            say(f"no cosmic-ray jump mask (PixA_{side}_JUMPMASK) passed (it is only used to place dumo, which is not passed either)")
-    if not passed["DUMO"]:
-        say(f"no dumo array (PixA_{side}_DUMO) passed: nothing is added to the image, and no dumo noise to its variance")
-    if not passed["VARPOISSON"]:
-        say(f"no var_poisson array (PixA_{side}_VARPOISSON) passed (sfft does not use it)")
+    if add_dumo:
+        if not passed["JUMPMASK"]:
+            if passed["DUMO"]:
+                say(f"no cosmic-ray jump mask (PixA_{side}_JUMPMASK) passed: dumo is added at every pixel where it is finite, cosmic-ray "
+                    "pixels included")
+            else:
+                say(f"no cosmic-ray jump mask (PixA_{side}_JUMPMASK) passed (it is only used to place dumo, which is not passed either)")
+        if not passed["DUMO"]:
+            say(f"no dumo array (PixA_{side}_DUMO) passed: nothing is added to the image, and no dumo noise to its variance")
     if convert_units and not passed["conversion_megajanskys"]:
         say(f"no flux conversion (conversion_megajanskys_{side}) passed: the images stay in the input unit, not MJy/sr")
 
@@ -230,7 +229,6 @@ class Level2:
       saturated_mask             saturated pixels; None: no saturation guard in the fit mask
       jump_mask                  cosmic-ray jump pixels, where dumo is not added; None: dumo is added wherever it is finite
       dumo                       the uniform-weight ramp fit minus the optimal-weight one; None: nothing is added
-      var_poisson                accepted and not used
       detector, filter_name      the detector and filter (needed for STPSF, and to share outliers between exposures of one detector)
       conversion_megajanskys     MJy/sr per input unit; None: the images stay in the input unit
       pixel_area_sr              the nominal pixel area [sr]; None: the median of the pixel-area map from the WCS
@@ -238,7 +236,7 @@ class Level2:
       subtract_sky, convert_units  False skips the sky subtraction, or the conversion to MJy/sr (for a caller that has done it)
     A missing optional input gives one warning (missing_input_warnings)."""
     def __init__(self, image, variance, wcs, side="target", name=None, bad_mask=None, saturated_mask=None, jump_mask=None, dumo=None,
-                 var_poisson=None, detector=None, filter_name=None, conversion_megajanskys=None, pixel_area_sr=None, is_surface_brightness=True,
+                 detector=None, filter_name=None, conversion_megajanskys=None, pixel_area_sr=None, is_surface_brightness=True,
                  degree=5, sky_model="mesh", add_dumo=True, mesh_px=128, wcs_offset_vector=None, reject_outliers=True, mask_sources=True,
                  subtract_sky=True, convert_units=True):
         if sky_model not in SKY_MODELS:
@@ -258,14 +256,11 @@ class Level2:
         sat = _bool_mask(saturated_mask, f"PixA_{side}_SATMASK", shape)
         jump = _bool_mask(jump_mask, f"PixA_{side}_JUMPMASK", shape)
         dumo = None if dumo is None else _float_image(dumo, f"PixA_{side}_DUMO", shape)
-        if var_poisson is not None:
-            _float_image(var_poisson, f"PixA_{side}_VARPOISSON", shape)
-        self.has_var_poisson = var_poisson is not None
         conversion = _positive_number(conversion_megajanskys, f"conversion_megajanskys_{side}")
         nominal = _positive_number(pixel_area_sr, f"pixel_area_sr_{side}")
         missing_input_warnings(side, self.name, dict(BADMASK=bad is not None, SATMASK=sat is not None, JUMPMASK=jump is not None,
-                                                     DUMO=dumo is not None, VARPOISSON=var_poisson is not None,
-                                                     conversion_megajanskys=conversion is not None), convert_units=convert_units)
+                                                     DUMO=dumo is not None, conversion_megajanskys=conversion is not None),
+                               convert_units=convert_units, add_dumo=add_dumo)
         self.shape = shape
         self.native_wcs, self.header, self.sip_error_px = exposure_wcs(wcs, shape, degree, f"wcs_{side}")
         self.wcs = WCS(self.header)

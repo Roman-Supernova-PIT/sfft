@@ -72,7 +72,7 @@ def test_constructor_keeps_the_release_signature_then_adds_engine():
     wrapper = list(inspect.signature(SpaceSFFT.__init__).parameters.values())[1:]
     assert [(p.name, p.default) for p in wrapper[:len(release)]] == [(p.name, p.default) for p in release]
     assert [p.name for p in wrapper[len(release):]] == ["engine", "PSF_OVERSAMPLING", "PSF_PIXEL_INTEGRATED", "instrument"]
-    assert inspect.signature(SpaceSFFT.__init__).parameters["engine"].default == "romanL2"
+    assert inspect.signature(SpaceSFFT.__init__).parameters["engine"].default == "legacy"
 
 
 @pytest.mark.parametrize("given, expected", [("romanL2", "romanL2"), ("ROMANL2", "romanL2"), ("romanl2", "romanL2"),
@@ -83,10 +83,10 @@ def test_engine_in_any_letter_case(arguments, given, expected):
     assert isinstance(sub.sfftengine, SpaceL2_Sub if expected == "romanL2" else LegacySpaceSFFT_Flow)
 
 
-def test_default_engine_is_romanl2(arguments):
+def test_default_engine_is_legacy(arguments):
     sub = SpaceSFFT(*arguments, **CPU)
-    assert sub.engine == "romanL2"
-    assert isinstance(sub.sfftengine, SpaceL2_Sub)
+    assert sub.engine == "legacy"
+    assert isinstance(sub.sfftengine, LegacySpaceSFFT_Flow)
 
 
 def test_unknown_engine_raises(arguments):
