@@ -32,3 +32,5 @@ What the files test:
 - ``test_prep_arrays.py``: the ``romanL2`` preparation from arrays (a FITS header or a gWCS, the masks and
   optional inputs and their warnings, the sky and unit switches, the PSF inputs), and ``SpaceL2_Prep`` and
   ``SpaceL2_Flow`` end to end.
+- ``test_solve.py``: the ``romanL2`` kernel fit: the core's solve when nothing is masked, and an exact flux
+  scale and kernel when masked pixels lie inside sources.
