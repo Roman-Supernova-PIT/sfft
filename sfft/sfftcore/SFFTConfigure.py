@@ -44,8 +44,9 @@ class SingleSFFTConfigure_Cupy:
         Fijab = Fij * Fab                         # Linear-System Major side-length
         NEQ_FSfree = NEQ - (Fij - 1)              # Forbidden-Stripes-Free Linear-System side-length
 
-        FOMG, FGAM, FTHE = Fij**2, Fij*Fpq, Fij   # OMG / GAM / THE has shape (dof, N0, N1)
-        FPSI, FPHI, FDEL = Fpq*Fij, Fpq**2, Fpq   # PSI / PHI / DEL has shape (dof, N0, N1)
+        FOMG, FGAM, FTHE = Fij**2, Fij*Fpq, Fij   # OMG / GAM / THE has shape (dof, NS0, NS1)
+        FPSI, FPHI, FDEL = Fpq*Fij, Fpq**2, Fpq   # PSI / PHI / DEL has shape (dof, NS0, NS1)
+        NS0, NS1 = 4*w0+1, 4*w1+1                 # pixel shifts between two kernel elements, -2w to 2w, wrapped
 
         SFFTParam_dict['N0'] = N0
         SFFTParam_dict['N1'] = N1
@@ -144,58 +145,10 @@ class SingleSFFTConfigure_Cupy:
         _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=False)
         SFFTModule_dict['SpatialPoly'] = _module
 
-        # ************************************ HadProd_OMG.cu & FillLS_OMG.cu ************************************ #
-
-        # ** Hadamard Product [𝛀]
-        _refdict = {'N0': N0, 'N1': N1, 'Fij': Fij, 'FOMG': FOMG, 'ThreadPerB': MaxThreadPerB}
-        _funcstr = r"""
-        #include "cuComplex.h"
-        extern "C" __global__ void kmain(int SREF_iji0j0_GPU[%(FOMG)s][2],
-            cuDoubleComplex SPixA_FIij_GPU[%(Fij)s][%(N0)s][%(N1)s],
-            cuDoubleComplex SPixA_CFIij_GPU[%(Fij)s][%(N0)s][%(N1)s], 
-            cuDoubleComplex HpOMG_GPU[%(FOMG)s][%(N0)s][%(N1)s]) 
-        {
-            int ROW = blockIdx.x*blockDim.x+threadIdx.x;
-            int COL = blockIdx.y*blockDim.y+threadIdx.y;
-
-            int N0 = %(N0)s;
-            int N1 = %(N1)s;
-            int Fij = %(Fij)s;
-            int FOMG = %(FOMG)s;
-
-            __shared__ cuDoubleComplex ShSPixA_FIij_GPU[%(Fij)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int ij = 0; ij < Fij; ++ij){
-                    ShSPixA_FIij_GPU[ij][threadIdx.x][threadIdx.y] = SPixA_FIij_GPU[ij][ROW][COL];
-                }
-            }
-
-            __shared__ cuDoubleComplex ShSPixA_CFIij_GPU[%(Fij)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int ij = 0; ij < Fij; ++ij){
-                    ShSPixA_CFIij_GPU[ij][threadIdx.x][threadIdx.y] = SPixA_CFIij_GPU[ij][ROW][COL];
-                }
-            }
-            __syncthreads();
-
-            if (ROW < N0 && COL < N1) {
-                for(int i8j8ij = 0; i8j8ij < FOMG; ++i8j8ij){
-                    
-                    int i8j8 = SREF_iji0j0_GPU[i8j8ij][0];
-                    int ij = SREF_iji0j0_GPU[i8j8ij][1];
-
-                    HpOMG_GPU[i8j8ij][ROW][COL] = cuCmul(ShSPixA_FIij_GPU[i8j8][threadIdx.x][threadIdx.y], 
-                        ShSPixA_CFIij_GPU[ij][threadIdx.x][threadIdx.y]);
-                }
-            }
-        }
-        """
-        _code = _funcstr % _refdict
-        _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=True)
-        SFFTModule_dict['HadProd_OMG'] = _module
+        # ************************************ FillLS_OMG.cu ************************************ #
 
         # ** Fill Linear-System [𝛀]
-        _refdict = {'N0': N0, 'N1': N1, 'Fijab': Fijab, 'Fab': Fab, 'Fij': Fij, 'NEQ': NEQ, 'FOMG': FOMG}
+        _refdict = {'N0': NS0, 'N1': NS1, 'Fijab': Fijab, 'Fab': Fab, 'Fij': Fij, 'NEQ': NEQ, 'FOMG': FOMG}
         _funcstr = r"""
         extern "C" __global__ void kmain(int SREF_ijab_GPU[%(Fijab)s][2], int REF_ab_GPU[%(Fab)s][2], 
             double PreOMG_GPU[%(FOMG)s][%(N0)s][%(N1)s], double LHMAT_GPU[%(NEQ)s][%(NEQ)s]) 
@@ -274,59 +227,10 @@ class SingleSFFTConfigure_Cupy:
         _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=False)
         SFFTModule_dict['FillLS_OMG'] = _module
 
-        # ************************************ HadProd_GAM.cu & FillLS_GAM.cu ************************************ #
-
-        # ** Hadamard Product [𝜦]
-        _refdict = {'N0': N0, 'N1': N1, 'Fij': Fij, 'Fpq': Fpq, 'FGAM': FGAM, 'ThreadPerB': MaxThreadPerB}
-        _funcstr = r"""
-        #include "cuComplex.h"
-        extern "C" __global__ void kmain(int SREF_ijpq_GPU[%(FGAM)s][2], 
-            cuDoubleComplex SPixA_FIij_GPU[%(Fij)s][%(N0)s][%(N1)s],
-            cuDoubleComplex SPixA_CFTpq_GPU[%(Fpq)s][%(N0)s][%(N1)s], 
-            cuDoubleComplex HpGAM_GPU[%(FGAM)s][%(N0)s][%(N1)s])
-        {
-            int ROW = blockIdx.x*blockDim.x+threadIdx.x;
-            int COL = blockIdx.y*blockDim.y+threadIdx.y;
-
-            int N0 = %(N0)s;
-            int N1 = %(N1)s;
-            int Fij = %(Fij)s;
-            int Fpq = %(Fpq)s;
-            int FGAM = %(FGAM)s;
-            
-            __shared__ cuDoubleComplex ShSPixA_FIij_GPU[%(Fij)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int ij = 0; ij < Fij; ++ij){
-                    ShSPixA_FIij_GPU[ij][threadIdx.x][threadIdx.y] = SPixA_FIij_GPU[ij][ROW][COL];
-                }
-            }
-
-            __shared__ cuDoubleComplex ShSPixA_CFTpq_GPU[%(Fpq)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int pq = 0; pq < Fpq; ++pq){
-                    ShSPixA_CFTpq_GPU[pq][threadIdx.x][threadIdx.y] = SPixA_CFTpq_GPU[pq][ROW][COL];
-                }
-            }
-            __syncthreads();
-            
-            if (ROW < N0 && COL < N1) {        
-                for(int i8j8pq = 0; i8j8pq < FGAM; ++i8j8pq){
-
-                    int i8j8 = SREF_ijpq_GPU[i8j8pq][0];
-                    int pq = SREF_ijpq_GPU[i8j8pq][1];
-
-                    HpGAM_GPU[i8j8pq][ROW][COL] = cuCmul(ShSPixA_FIij_GPU[i8j8][threadIdx.x][threadIdx.y], 
-                        ShSPixA_CFTpq_GPU[pq][threadIdx.x][threadIdx.y]);
-                }
-            }
-        }
-        """
-        _code = _funcstr % _refdict
-        _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=True)
-        SFFTModule_dict['HadProd_GAM'] = _module
+        # ************************************ FillLS_GAM.cu ************************************ #
 
         # ** Fill Linear-System [𝜦]
-        _refdict = {'N0': N0, 'N1': N1, 'NEQ': NEQ, 'Fab': Fab, 'Fpq': Fpq, 'Fijab': Fijab, 'FGAM': FGAM}
+        _refdict = {'N0': NS0, 'N1': NS1, 'NEQ': NEQ, 'Fab': Fab, 'Fpq': Fpq, 'Fijab': Fijab, 'FGAM': FGAM}
         _funcstr = r"""
         extern "C" __global__ void kmain(int SREF_ijab_GPU[%(Fijab)s][2], int REF_ab_GPU[%(Fab)s][2], 
             double PreGAM_GPU[%(FGAM)s][%(N0)s][%(N1)s], double LHMAT_GPU[%(NEQ)s][%(NEQ)s]) 
@@ -376,59 +280,10 @@ class SingleSFFTConfigure_Cupy:
         _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=False)
         SFFTModule_dict['FillLS_GAM'] = _module
 
-        # ************************************ HadProd_PSI.cu & FillLS_PSI.cu ************************************ #
-
-        # ** Hadamard Product [𝜳]
-        _refdict = {'N0': N0, 'N1': N1, 'Fij': Fij, 'Fpq': Fpq, 'FPSI': FPSI, 'ThreadPerB': MaxThreadPerB}
-        _funcstr = r"""
-        #include "cuComplex.h"
-        extern "C" __global__ void kmain(int SREF_pqij_GPU[%(FPSI)s][2],
-            cuDoubleComplex SPixA_CFIij_GPU[%(Fij)s][%(N0)s][%(N1)s], 
-            cuDoubleComplex SPixA_FTpq_GPU[%(Fpq)s][%(N0)s][%(N1)s], 
-            cuDoubleComplex HpPSI_GPU[%(FPSI)s][%(N0)s][%(N1)s]) 
-        {    
-            int ROW = blockIdx.x*blockDim.x+threadIdx.x;
-            int COL = blockIdx.y*blockDim.y+threadIdx.y;
-
-            int N0 = %(N0)s;
-            int N1 = %(N1)s;
-            int Fpq = %(Fpq)s;
-            int Fij = %(Fij)s;
-            int FPSI = %(FPSI)s;
-            
-            __shared__ cuDoubleComplex ShSPixA_FTpq_GPU[%(Fpq)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int pq = 0; pq < Fpq; ++pq){
-                    ShSPixA_FTpq_GPU[pq][threadIdx.x][threadIdx.y] = SPixA_FTpq_GPU[pq][ROW][COL];
-                }
-            }
-
-            __shared__ cuDoubleComplex ShSPixA_CFIij_GPU[%(Fij)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int ij = 0; ij < Fij; ++ij){
-                    ShSPixA_CFIij_GPU[ij][threadIdx.x][threadIdx.y] = SPixA_CFIij_GPU[ij][ROW][COL];
-                }
-            }
-            __syncthreads();
-
-            if (ROW < N0 && COL < N1) {
-                for(int p8q8ij = 0; p8q8ij < FPSI; ++p8q8ij){
-                    
-                    int p8q8 = SREF_pqij_GPU[p8q8ij][0];
-                    int ij = SREF_pqij_GPU[p8q8ij][1];
-
-                    HpPSI_GPU[p8q8ij][ROW][COL] = cuCmul(ShSPixA_FTpq_GPU[p8q8][threadIdx.x][threadIdx.y], 
-                        ShSPixA_CFIij_GPU[ij][threadIdx.x][threadIdx.y]);
-                }
-            }
-        }
-        """
-        _code = _funcstr % _refdict
-        _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=True)
-        SFFTModule_dict['HadProd_PSI'] = _module
+        # ************************************ FillLS_PSI.cu ************************************ #
 
         # ** Fill Linear-System [𝜳]
-        _refdict = {'N0': N0, 'N1': N1, 'NEQ': NEQ, 'Fab': Fab, 'Fij': Fij, 'Fpq': Fpq, 'Fijab': Fijab, 'FPSI': FPSI}
+        _refdict = {'N0': NS0, 'N1': NS1, 'NEQ': NEQ, 'Fab': Fab, 'Fij': Fij, 'Fpq': Fpq, 'Fijab': Fijab, 'FPSI': FPSI}
         _funcstr = r"""
         extern "C" __global__ void kmain(int SREF_ijab_GPU[%(Fijab)s][2], int REF_ab_GPU[%(Fab)s][2], 
             double PrePSI_GPU[%(FPSI)s][%(N0)s][%(N1)s], double LHMAT_GPU[%(NEQ)s][%(NEQ)s]) 
@@ -478,58 +333,10 @@ class SingleSFFTConfigure_Cupy:
         _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=False)
         SFFTModule_dict['FillLS_PSI'] = _module
 
-        # ************************************ HadProd_PHI.cu & FillLS_PHI.cu ************************************ #
-
-        # ** Hadamard Product [𝚽]
-        _refdict = {'N0': N0, 'N1': N1, 'Fpq': Fpq, 'FPHI': FPHI, 'ThreadPerB': MaxThreadPerB}
-        _funcstr = r"""
-        #include "cuComplex.h"
-        extern "C" __global__ void kmain(int SREF_pqp0q0_GPU[%(FPHI)s][2], 
-            cuDoubleComplex SPixA_FTpq_GPU[%(Fpq)s][%(N0)s][%(N1)s], 
-            cuDoubleComplex SPixA_CFTpq_GPU[%(Fpq)s][%(N0)s][%(N1)s],  
-            cuDoubleComplex HpPHI_GPU[%(FPHI)s][%(N0)s][%(N1)s]) 
-        {    
-            int ROW = blockIdx.x*blockDim.x+threadIdx.x;
-            int COL = blockIdx.y*blockDim.y+threadIdx.y;
-
-            int N0 = %(N0)s;
-            int N1 = %(N1)s;
-            int Fpq = %(Fpq)s;
-            int FPHI = %(FPHI)s;
-
-            __shared__ cuDoubleComplex ShSPixA_FTpq_GPU[%(Fpq)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int pq = 0; pq < Fpq; ++pq){
-                    ShSPixA_FTpq_GPU[pq][threadIdx.x][threadIdx.y] = SPixA_FTpq_GPU[pq][ROW][COL];
-                }
-            }
-
-            __shared__ cuDoubleComplex ShSPixA_CFTpq_GPU[%(Fpq)s][%(ThreadPerB)s][%(ThreadPerB)s];
-            if (ROW < N0 && COL < N1) {
-                for(int pq = 0; pq < Fpq; ++pq){
-                    ShSPixA_CFTpq_GPU[pq][threadIdx.x][threadIdx.y] = SPixA_CFTpq_GPU[pq][ROW][COL];
-                }
-            }
-            __syncthreads();
-            
-            if (ROW < N0 && COL < N1) {
-                for(int p8q8pq = 0; p8q8pq < FPHI; ++p8q8pq){
-                    
-                    int p8q8 = SREF_pqp0q0_GPU[p8q8pq][0];
-                    int pq = SREF_pqp0q0_GPU[p8q8pq][1];
-
-                    HpPHI_GPU[p8q8pq][ROW][COL] = cuCmul(ShSPixA_FTpq_GPU[p8q8][threadIdx.x][threadIdx.y], 
-                        ShSPixA_CFTpq_GPU[pq][threadIdx.x][threadIdx.y]);
-                }
-            }
-        }
-        """
-        _code = _funcstr % _refdict
-        _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=True)
-        SFFTModule_dict['HadProd_PHI'] = _module
+        # ************************************ FillLS_PHI.cu ************************************ #
 
         # ** Fill Linear-System [𝚽]
-        _refdict = {'N0': N0, 'N1': N1, 'NEQ': NEQ, 'Fpq': Fpq, 'Fijab': Fijab, 'FPHI': FPHI}
+        _refdict = {'N0': NS0, 'N1': NS1, 'NEQ': NEQ, 'Fpq': Fpq, 'Fijab': Fijab, 'FPHI': FPHI}
         _funcstr = r"""
         extern "C" __global__ void kmain(double PrePHI_GPU[%(FPHI)s][%(N0)s][%(N1)s], 
             double LHMAT_GPU[%(NEQ)s][%(NEQ)s]) 
@@ -559,35 +366,10 @@ class SingleSFFTConfigure_Cupy:
         _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=False)
         SFFTModule_dict['FillLS_PHI'] = _module
 
-        # ************************************ HadProd_THE.cu & FillLS_THE.cu ************************************ #
-
-        # ** Hadamard Product [𝚯]
-        _refdict = {'N0': N0, 'N1': N1, 'Fij': Fij, 'FTHE': FTHE}
-        _funcstr = r"""
-        #include "cuComplex.h"
-        extern "C" __global__ void kmain(cuDoubleComplex SPixA_FIij_GPU[%(Fij)s][%(N0)s][%(N1)s],
-            cuDoubleComplex PixA_CFJ_GPU[%(N0)s][%(N1)s], cuDoubleComplex HpTHE_GPU[%(FTHE)s][%(N0)s][%(N1)s])
-        {    
-            int ROW = blockIdx.x*blockDim.x+threadIdx.x;
-            int COL = blockIdx.y*blockDim.y+threadIdx.y;
-
-            int N0 = %(N0)s;
-            int N1 = %(N1)s;
-            int FTHE = %(FTHE)s;
-
-            if (ROW < N0 && COL < N1) {
-                for(int i8j8 = 0; i8j8 < FTHE; ++i8j8){
-                    HpTHE_GPU[i8j8][ROW][COL] = cuCmul(PixA_CFJ_GPU[ROW][COL], SPixA_FIij_GPU[i8j8][ROW][COL]);
-                }
-            }
-        }
-        """
-        _code = _funcstr % _refdict
-        _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=True)
-        SFFTModule_dict['HadProd_THE'] = _module
+        # ************************************ FillLS_THE.cu ************************************ #
 
         # ** Fill Linear-System [𝚯]
-        _refdict = {'N0': N0, 'N1': N1, 'NEQ': NEQ, 'Fijab': Fijab, 'Fab': Fab, 'FTHE': FTHE}
+        _refdict = {'N0': NS0, 'N1': NS1, 'NEQ': NEQ, 'Fijab': Fijab, 'Fab': Fab, 'FTHE': FTHE}
         _funcstr = r"""
         extern "C" __global__ void kmain(int SREF_ijab_GPU[%(Fijab)s][2], int REF_ab_GPU[%(Fab)s][2], 
             double PreTHE_GPU[%(FTHE)s][%(N0)s][%(N1)s], double RHb_GPU[%(NEQ)s]) 
@@ -633,36 +415,10 @@ class SingleSFFTConfigure_Cupy:
         _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=False)
         SFFTModule_dict['FillLS_THE'] = _module
 
-        # ************************************ HadProd_DEL.cu & FillLS_DEL.cu ************************************ #
-
-        # ** Hadamard Product [𝚫]
-        _refdict = {'N0': N0, 'N1': N1, 'Fpq': Fpq, 'FDEL': FDEL}
-        _funcstr = r"""
-        #include "cuComplex.h"
-        extern "C" __global__ void kmain(cuDoubleComplex SPixA_FTpq_GPU[%(Fpq)s][%(N0)s][%(N1)s], 
-            cuDoubleComplex PixA_CFJ_GPU[%(N0)s][%(N1)s], cuDoubleComplex HpDEL_GPU[%(FDEL)s][%(N0)s][%(N1)s])
-        {
-            int ROW = blockIdx.x*blockDim.x+threadIdx.x;
-            int COL = blockIdx.y*blockDim.y+threadIdx.y;
-
-            int N0 = %(N0)s;
-            int N1 = %(N1)s;
-            int FDEL = %(FDEL)s;
-
-            if (ROW < N0 && COL < N1) {
-                for(int p8q8 = 0; p8q8 < FDEL; ++p8q8){
-                    HpDEL_GPU[p8q8][ROW][COL] = 
-                        cuCmul(PixA_CFJ_GPU[ROW][COL], SPixA_FTpq_GPU[p8q8][ROW][COL]);
-                }
-            }
-        }
-        """
-        _code = _funcstr % _refdict
-        _module = cp.RawModule(code=_code, backend=CUDA_COMPILER, translate_cucomplex=True)
-        SFFTModule_dict['HadProd_DEL'] = _module
+        # ************************************ FillLS_DEL.cu ************************************ #
 
         # ** Fill Linear-System [𝚫]
-        _refdict = {'N0': N0, 'N1': N1, 'NEQ': NEQ, 'Fpq': Fpq, 'Fijab': Fijab, 'FDEL': FDEL}
+        _refdict = {'N0': NS0, 'N1': NS1, 'NEQ': NEQ, 'Fpq': Fpq, 'Fijab': Fijab, 'FDEL': FDEL}
         _funcstr = r"""
         extern "C" __global__ void kmain(double PreDEL_GPU[%(FDEL)s][%(N0)s][%(N1)s], 
             double RHb_GPU[%(NEQ)s]) 
@@ -853,8 +609,9 @@ class SingleSFFTConfigure_Numpy:
         Fijab = Fij * Fab                         # Linear-System Major side-length
         NEQ_FSfree = NEQ - (Fij - 1)              # Forbidden-Stripes-Free Linear-System side-length
 
-        FOMG, FGAM, FTHE = Fij**2, Fij*Fpq, Fij   # OMG / GAM / THE has shape (dof, N0, N1)
-        FPSI, FPHI, FDEL = Fpq*Fij, Fpq**2, Fpq   # PSI / PHI / DEL has shape (dof, N0, N1)
+        FOMG, FGAM, FTHE = Fij**2, Fij*Fpq, Fij   # OMG / GAM / THE has shape (dof, NS0, NS1)
+        FPSI, FPHI, FDEL = Fpq*Fij, Fpq**2, Fpq   # PSI / PHI / DEL has shape (dof, NS0, NS1)
+        NS0, NS1 = 4*w0+1, 4*w1+1                 # pixel shifts between two kernel elements, -2w to 2w, wrapped
 
         SFFTParam_dict['N0'] = N0
         SFFTParam_dict['N1'] = N1
@@ -935,32 +692,17 @@ class SingleSFFTConfigure_Numpy:
             return SPixA_Iij, SPixA_Tpq
 
         SFFTModule_dict['SpatialPoly'] = SpatialPoly
-        # ************************************ HadProd_OMG.py & FillLS_OMG.py ************************************ #
-
-        # ** Hadamard Product [𝛀]
-        _strdec = 'c16[:,:,:](i4[:,:], c16[:,:,:], c16[:,:,:], c16[:,:,:])'
-        @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
-        def HadProd_OMG(SREF_iji0j0, SPixA_FIij, SPixA_CFIij, HpOMG):
-            
-            #assert SREF_iji0j0.dtype == np.int32 and SREF_iji0j0.shape == (FOMG, 2)
-            #assert SPixA_FIij.dtype == np.complex128 and SPixA_FIij.shape == (Fij, N0, N1)
-            #assert SPixA_CFIij.dtype == np.complex128 and SPixA_CFIij.shape == (Fij, N0, N1)
-            #assert HpOMG.dtype == np.complex128 and HpOMG.shape == (FOMG, N0, N1)
-
-            for i8j8ij in nb.prange(FOMG):
-                i8j8, ij = SREF_iji0j0[i8j8ij]
-                HpOMG[i8j8ij, :, :] = SPixA_FIij[i8j8] * SPixA_CFIij[ij]   # NOTE UPDATE
-
-            return HpOMG
+        # ************************************ FillLS_OMG.py ************************************ #
 
         # ** Fill Linear-System [𝛀]
         _strdec = 'f8[:,:](i4[:,:], i4[:,:], f8[:,:,:], f8[:,:])'
         @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
         def FillLS_OMG(SREF_ijab, REF_ab, PreOMG, LHMAT):
+            N0, N1 = PreOMG.shape[1:]
             
             #assert SREF_ijab.dtype == np.int32 and SREF_ijab.shape == (Fijab, 2)
             #assert REF_ab.dtype == np.int32 and REF_ab.shape == (Fab, 2)
-            #assert PreOMG.dtype == np.float64 and PreOMG.shape == (FOMG, N0, N1)
+            #assert PreOMG.dtype == np.float64 and PreOMG.shape == (FOMG, NS0, NS1)
             #assert LHMAT.dtype == np.float64 and LHMAT.shape == (NEQ, NEQ)
             
             for ROW in nb.prange(Fijab):
@@ -1017,34 +759,18 @@ class SingleSFFTConfigure_Numpy:
                     
             return LHMAT
 
-        SFFTModule_dict['HadProd_OMG'] = HadProd_OMG
         SFFTModule_dict['FillLS_OMG'] = FillLS_OMG
-        # ************************************ HadProd_GAM.py & FillLS_GAM.py ************************************ #
-
-        # ** Hadamard Product [𝜦]
-        _strdec = 'c16[:,:,:](i4[:,:], c16[:,:,:], c16[:,:,:], c16[:,:,:])'
-        @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
-        def HadProd_GAM(SREF_ijpq, SPixA_FIij, SPixA_CFTpq, HpGAM):
-            
-            #assert SREF_ijpq.dtype == np.int32 and SREF_ijpq.shape == (FGAM, 2)
-            #assert SPixA_FIij.dtype == np.complex128 and SPixA_FIij.shape == (Fij, N0, N1)
-            #assert SPixA_CFTpq.dtype == np.complex128 and SPixA_CFTpq.shape == (Fpq, N0, N1)
-            #assert HpGAM.dtype == np.complex128 and HpGAM.shape == (FGAM, N0, N1)
-            
-            for i8j8pq in nb.prange(FGAM):
-                i8j8, pq = SREF_ijpq[i8j8pq]
-                HpGAM[i8j8pq, :, :] = SPixA_FIij[i8j8] * SPixA_CFTpq[pq]   # NOTE UPDATE
-
-            return HpGAM
+        # ************************************ FillLS_GAM.py ************************************ #
 
         # ** Fill Linear-System [𝜦]
         _strdec = 'f8[:,:](i4[:,:], i4[:,:], f8[:,:,:], f8[:,:])'
         @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
         def FillLS_GAM(SREF_ijab, REF_ab, PreGAM, LHMAT):
+            N0, N1 = PreGAM.shape[1:]
             
             #assert SREF_ijab.dtype == np.int32 and SREF_ijab.shape == (Fijab, 2)
             #assert REF_ab.dtype == np.int32 and REF_ab.shape == (Fab, 2)
-            #assert PreGAM.dtype == np.float64 and PreGAM.shape == (FGAM, N0, N1)
+            #assert PreGAM.dtype == np.float64 and PreGAM.shape == (FGAM, NS0, NS1)
             #assert LHMAT.dtype == np.float64 and LHMAT.shape == (NEQ, NEQ)
             
             for ROW in nb.prange(Fijab):
@@ -1076,34 +802,18 @@ class SingleSFFTConfigure_Numpy:
             
             return LHMAT
 
-        SFFTModule_dict['HadProd_GAM'] = HadProd_GAM
         SFFTModule_dict['FillLS_GAM'] = FillLS_GAM
-        # ************************************ HadProd_PSI.py & FillLS_PSI.py ************************************ #
-
-        # ** Hadamard Product [𝜳]
-        _strdec = 'c16[:,:,:](i4[:,:], c16[:,:,:], c16[:,:,:], c16[:,:,:])'
-        @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
-        def HadProd_PSI(SREF_pqij, SPixA_CFIij, SPixA_FTpq, HpPSI):
-            
-            #assert SREF_pqij.dtype == np.int32 and SREF_pqij.shape == (FPSI, 2)
-            #assert SPixA_CFIij.dtype == np.complex128 and SPixA_CFIij.shape == (Fij, N0, N1)
-            #assert SPixA_FTpq.dtype == np.complex128 and SPixA_FTpq.shape == (Fpq, N0, N1)
-            #assert HpPSI.dtype == np.complex128 and HpPSI.shape == (FPSI, N0, N1)
-
-            for p8q8ij in nb.prange(FPSI):
-                p8q8, ij = SREF_pqij[p8q8ij]
-                HpPSI[p8q8ij, :, :] = SPixA_FTpq[p8q8] * SPixA_CFIij[ij]   # NOTE UPDATE
-
-            return HpPSI
+        # ************************************ FillLS_PSI.py ************************************ #
 
         # ** Fill Linear-System [𝜳]
         _strdec = 'f8[:,:](i4[:,:], i4[:,:], f8[:,:,:], f8[:,:])'
         @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
         def FillLS_PSI(SREF_ijab, REF_ab, PrePSI, LHMAT):
+            N0, N1 = PrePSI.shape[1:]
             
             #assert SREF_ijab.dtype == np.int32 and SREF_ijab.shape == (Fijab, 2)
             #assert REF_ab.dtype == np.int32 and REF_ab.shape == (Fab, 2)
-            #assert PrePSI.dtype == np.float64 and PrePSI.shape == (FPSI, N0, N1)
+            #assert PrePSI.dtype == np.float64 and PrePSI.shape == (FPSI, NS0, NS1)
             #assert LHMAT.dtype == np.float64 and LHMAT.shape == (NEQ, NEQ)
 
             for ROW in nb.prange(Fpq):
@@ -1135,32 +845,15 @@ class SingleSFFTConfigure_Numpy:
                     
             return LHMAT
 
-        SFFTModule_dict['HadProd_PSI'] = HadProd_PSI
         SFFTModule_dict['FillLS_PSI'] = FillLS_PSI
-        # ************************************ HadProd_PHI.py & FillLS_PHI.py ************************************ #
-
-        # ** Hadamard Product [𝚽]
-        _strdec = 'c16[:,:,:](i4[:,:], c16[:,:,:], c16[:,:,:], c16[:,:,:])'
-        @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
-        def HadProd_PHI(SREF_pqp0q0, SPixA_FTpq, SPixA_CFTpq, HpPHI):
-            
-            #assert SREF_pqp0q0.dtype == np.int32 and SREF_pqp0q0.shape == (FPHI, 2)
-            #assert SPixA_FTpq.dtype == np.complex128 and SPixA_FTpq.shape == (Fpq, N0, N1)
-            #assert SPixA_CFTpq.dtype == np.complex128 and SPixA_CFTpq.shape == (Fpq, N0, N1)
-            #assert HpPHI.dtype == np.complex128 and HpPHI.shape == (FPHI, N0, N1)
-            
-            for p8q8pq in nb.prange(FPHI):
-                p8q8, pq = SREF_pqp0q0[p8q8pq]
-                HpPHI[p8q8pq, :, :] = SPixA_FTpq[p8q8] * SPixA_CFTpq[pq]   # NOTE UPDATE
-
-            return HpPHI
+        # ************************************ FillLS_PHI.py ************************************ #
 
         # ** Fill Linear-System [𝚽]
         _strdec = 'f8[:,:](f8[:,:,:], f8[:,:])'
         @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
         def FillLS_PHI(PrePHI, LHMAT):
             
-            #assert PrePHI.dtype == np.float64 and PrePHI.shape == (FPHI, N0, N1)
+            #assert PrePHI.dtype == np.float64 and PrePHI.shape == (FPHI, NS0, NS1)
             #assert LHMAT.dtype == np.float64 and LHMAT.shape == (NEQ, NEQ)
             
             for ROW in nb.prange(Fpq):
@@ -1179,32 +872,18 @@ class SingleSFFTConfigure_Numpy:
 
             return LHMAT
 
-        SFFTModule_dict['HadProd_PHI'] = HadProd_PHI
         SFFTModule_dict['FillLS_PHI'] = FillLS_PHI
-        # ************************************ HadProd_THE.py & FillLS_THE.py ************************************ #
-
-        # ** Hadamard Product [𝚯]
-        _strdec = 'c16[:,:,:](c16[:,:,:], c16[:,:], c16[:,:,:])'
-        @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
-        def HadProd_THE(SPixA_FIij, PixA_CFJ, HpTHE):
-            
-            #assert SPixA_FIij.dtype == np.complex128 and SPixA_FIij.shape == (Fij, N0, N1)
-            #assert PixA_CFJ.dtype == np.complex128 and PixA_CFJ.shape == (N0, N1)
-            #assert HpTHE.dtype == np.complex128 and HpTHE.shape == (FTHE, N0, N1)
-            
-            for i8j8 in nb.prange(FTHE):
-                HpTHE[i8j8, :, :] = PixA_CFJ * SPixA_FIij[i8j8]   # NOTE UPDATE
-
-            return HpTHE
+        # ************************************ FillLS_THE.py ************************************ #
 
         # ** Fill Linear-System [𝚯]
         _strdec = 'f8[:](i4[:,:], i4[:,:], f8[:,:,:], f8[:])'
         @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
         def FillLS_THE(SREF_ijab, REF_ab, PreTHE, RHb):
+            N0, N1 = PreTHE.shape[1:]
             
             #assert SREF_ijab.dtype == np.int32 and SREF_ijab.shape == (Fijab, 2)
             #assert REF_ab.dtype == np.int32 and REF_ab.shape == (Fab, 2)
-            #assert PreTHE.dtype == np.float64 and PreTHE.shape == (FTHE, N0, N1)
+            #assert PreTHE.dtype == np.float64 and PreTHE.shape == (FTHE, NS0, NS1)
             #assert RHb.dtype == np.float64 and RHb.shape == (NEQ, )
             
             COL = 0   # trivial
@@ -1233,30 +912,15 @@ class SingleSFFTConfigure_Numpy:
             
             return RHb
 
-        SFFTModule_dict['HadProd_THE'] = HadProd_THE
         SFFTModule_dict['FillLS_THE'] = FillLS_THE
-        # ************************************ HadProd_DEL.py & FillLS_DEL.py ************************************ #
-
-        # ** Hadamard Product [𝚫]
-        _strdec = 'c16[:,:,:](c16[:,:,:], c16[:,:], c16[:,:,:])'
-        @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
-        def HadProd_DEL(SPixA_FTpq, PixA_CFJ, HpDEL):
-            
-            #assert SPixA_FTpq.dtype == np.complex128 and SPixA_FTpq.shape == (Fpq, N0, N1)
-            #assert PixA_CFJ.dtype == np.complex128 and PixA_CFJ.shape == (N0, N1)
-            #assert HpDEL.dtype == np.complex128 and HpDEL.shape == (FDEL, N0, N1)
-            
-            for p8q8 in nb.prange(FDEL):
-                HpDEL[p8q8, :, :] = PixA_CFJ * SPixA_FTpq[p8q8]   # NOTE UPDATE
-
-            return HpDEL
+        # ************************************ FillLS_DEL.py ************************************ #
 
         # ** Fill Linear-System [𝚫]
         _strdec = 'f8[:](f8[:,:,:], f8[:])'
         @nb.njit(_strdec, parallel=True, cache=NUMBA_CACHE)
         def FillLS_DEL(PreDEL, RHb):
             
-            #assert PreDEL.dtype == np.float64 and PreDEL.shape == (FDEL, N0, N1)
+            #assert PreDEL.dtype == np.float64 and PreDEL.shape == (FDEL, NS0, NS1)
             #assert RHb.dtype == np.float64 and RHb.shape == (NEQ, )
             
             COL = 0   # trivial
@@ -1271,7 +935,6 @@ class SingleSFFTConfigure_Numpy:
             
             return RHb
 
-        SFFTModule_dict['HadProd_DEL'] = HadProd_DEL
         SFFTModule_dict['FillLS_DEL'] = FillLS_DEL
         # ************************************ Remove_LSFStripes.py ************************************ #
 

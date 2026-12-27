@@ -5,6 +5,16 @@ __last_update__ = "2024-09-21"
 __author__ = "Lei Hu <leihu@andrew.cmu.edu>"
 __version__ = "v1.6.0"
 
+def DFTProducts(xp, fft2, GLH, GRH, w0, w1, SCALE):
+    """SCALE * Re[DFT(L * conj(R))] for every L in GLH and R in GRH, at the pixel shifts between two kernel elements.
+
+    FillLS looks up shift s, from -2w to 2w, at index s mod (4w+1). Only one full-size product is in memory at a time.
+    """
+    N0, N1 = GLH.shape[1:]
+    S0 = xp.array([*range(2*w0+1), *range(-2*w0, 0)]) % N0
+    S1 = xp.array([*range(2*w1+1), *range(-2*w1, 0)]) % N1
+    return xp.stack([SCALE * fft2(L * R.conj())[S0[:, None], S1].real for L in GLH for R in GRH])
+
 class ElementalSFFTSubtract_Cupy:
     @staticmethod
     def ESSC(PixA_I, PixA_J, SFFTConfig, SFFTSolution=None, Subtract=False, VERBOSE_LEVEL=2):
@@ -47,10 +57,6 @@ class ElementalSFFTSubtract_Cupy:
 
         NEQ, Fijab = SFFTParam_dict['NEQ'], SFFTParam_dict['Fijab']
         NEQ_FSfree = SFFTParam_dict['NEQ_FSfree']
-
-        FOMG, FGAM = SFFTParam_dict['FOMG'], SFFTParam_dict['FGAM']
-        FTHE, FPSI = SFFTParam_dict['FTHE'], SFFTParam_dict['FPSI']
-        FPHI, FDEL = SFFTParam_dict['FPHI'], SFFTParam_dict['FDEL']
         
         # * Grid-Block-Thread Managaement [Pixel-Level]
         GPUManage = lambda NT: ((NT-1)//MaxThreadPerB + 1, min(NT, MaxThreadPerB))
@@ -67,16 +73,8 @@ class ElementalSFFTSubtract_Cupy:
         REF_ab_GPU = cp.array(REF_ab)
 
         # * Define Second-order MultiIndex Reference
-        SREF_iji0j0 = np.array([(ij, i0j0) for ij in range(Fij) for i0j0 in range(Fij)]).astype(np.int32)
-        SREF_pqp0q0 = np.array([(pq, p0q0) for pq in range(Fpq) for p0q0 in range(Fpq)]).astype(np.int32)
-        SREF_ijpq = np.array([(ij, pq) for ij in range(Fij) for pq in range(Fpq)]).astype(np.int32)
-        SREF_pqij = np.array([(pq, ij) for pq in range(Fpq) for ij in range(Fij)]).astype(np.int32)
         SREF_ijab = np.array([(ij, ab) for ij in range(Fij) for ab in range(Fab)]).astype(np.int32)
 
-        SREF_iji0j0_GPU = cp.array(SREF_iji0j0)
-        SREF_pqp0q0_GPU = cp.array(SREF_pqp0q0)
-        SREF_ijpq_GPU = cp.array(SREF_ijpq)
-        SREF_pqij_GPU = cp.array(SREF_pqij)
         SREF_ijab_GPU = cp.array(SREF_ijab)
 
         # * Define the Forbidden ij-ab Rule
@@ -142,7 +140,7 @@ class ElementalSFFTSubtract_Cupy:
         
         """
 
-        # * Make DFT of J, Iij, Tpq and their conjugates
+        # * Make DFT of J, Iij, Tpq
         PixA_FJ_GPU = cp.empty((N0, N1), dtype=np.complex128)
         PixA_FJ_GPU[:, :] = PixA_J_GPU.astype(np.complex128)
         PixA_FJ_GPU[:, :] = cp.fft.fft2(PixA_FJ_GPU)
@@ -163,9 +161,6 @@ class ElementalSFFTSubtract_Cupy:
         del SPixA_Iij_GPU
         del SPixA_Tpq_GPU
 
-        PixA_CFJ_GPU = cp.conj(PixA_FJ_GPU)
-        SPixA_CFIij_GPU = cp.conj(SPixA_FIij_GPU)
-        SPixA_CFTpq_GPU = cp.conj(SPixA_FTpq_GPU)
         dt2 = time.time() - t2
         dta = time.time() - ta
 
@@ -184,7 +179,8 @@ class ElementalSFFTSubtract_Cupy:
         # * Remarks
         #    a. They have consistent form: Greek(rho, eps) = PreGreek(Mod_N0(rho), Mod_N1(eps))
         #    b. PreGreek = s * Re[DFT(HpGreek)], where HpGreek = GLH * GRH and s is some real-scale.
-        #    c. Considering the subscripted variables, HpGreek / PreGreek is Complex / Real 3D with shape (F_Greek, N0, N1).
+        #    c. The linear system only reads PreGreek at shifts between two kernel elements, so PreGreek is Real 3D with shape
+        #       (F_Greek, 4*w0+1, 4*w1+1), made from one (N0, N1) product at a time.
         
         if SFFTSolution is not None:
             Solution = SFFTSolution 
@@ -194,6 +190,7 @@ class ElementalSFFTSubtract_Cupy:
 
         if SFFTSolution is None:
             tb = time.time()
+            PreGreek = lambda GLH, GRH: DFTProducts(cp, cp.fft.fft2, GLH, GRH, w0, w1, SCALE)
             # * Grid-Block-Thread Managaement [for Greek]
             BpG_OMG0, TpB_OMG0 = GPUManage(Fijab)
             BpG_OMG1, TpB_OMG1 = GPUManage(Fijab)
@@ -223,24 +220,10 @@ class ElementalSFFTSubtract_Cupy:
 
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝛀  -- -- -- -- -- -- -- -- *
 
-            # a. Hadamard Product for 𝛀 [HpOMG]
-            _module = SFFTModule_dict['HadProd_OMG']
-            _func = _module.get_function('kmain')
-            HpOMG_GPU = cp.empty((FOMG, N0, N1), dtype=np.complex128)
-            _func(args=(SREF_iji0j0_GPU, SPixA_FIij_GPU, SPixA_CFIij_GPU, HpOMG_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PreOMG = SCALE * Re[DFT(HpOMG)], with HpOMG the Hadamard Product for 𝛀
+            PreOMG_GPU = SCALE * PreGreek(SPixA_FIij_GPU, SPixA_FIij_GPU)
 
-            # b. PreOMG = SCALE * Re[DFT(HpOMG)]
-            for k in range(FOMG):
-                HpOMG_GPU[k: k+1] = cp.fft.fft2(HpOMG_GPU[k: k+1])
-            HpOMG_GPU *= SCALE
-
-            PreOMG_GPU = cp.empty((FOMG, N0, N1), dtype=np.float64)
-            PreOMG_GPU[:, :, :] = HpOMG_GPU.real
-            PreOMG_GPU[:, :, :] *= SCALE
-            del HpOMG_GPU
-
-            # c. Fill Linear System with PreOMG
+            # b. Fill Linear System with PreOMG
             _module = SFFTModule_dict['FillLS_OMG']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PreOMG_GPU, LHMAT_GPU), \
@@ -252,23 +235,10 @@ class ElementalSFFTSubtract_Cupy:
             t4 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝜦  -- -- -- -- -- -- -- -- *
 
-            # a. Hadamard Product for 𝜦 [HpGAM]
-            _module = SFFTModule_dict['HadProd_GAM']
-            _func = _module.get_function('kmain')
-            HpGAM_GPU = cp.empty((FGAM, N0, N1), dtype=np.complex128)
-            _func(args=(SREF_ijpq_GPU, SPixA_FIij_GPU, SPixA_CFTpq_GPU, HpGAM_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PreGAM = 1 * Re[DFT(HpGAM)], with HpGAM the Hadamard Product for 𝜦
+            PreGAM_GPU = PreGreek(SPixA_FIij_GPU, SPixA_FTpq_GPU)
 
-            # b. PreGAM = 1 * Re[DFT(HpGAM)]
-            for k in range(FGAM):
-                HpGAM_GPU[k: k+1] = cp.fft.fft2(HpGAM_GPU[k: k+1])
-            HpGAM_GPU *= SCALE
-
-            PreGAM_GPU = cp.empty((FGAM, N0, N1), dtype=np.float64)
-            PreGAM_GPU[:, :, :] = HpGAM_GPU.real
-            del HpGAM_GPU
-
-            # c. Fill Linear System with PreGAM
+            # b. Fill Linear System with PreGAM
             _module = SFFTModule_dict['FillLS_GAM']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PreGAM_GPU, LHMAT_GPU), \
@@ -280,23 +250,10 @@ class ElementalSFFTSubtract_Cupy:
             t5 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝜳  -- -- -- -- -- -- -- -- *
             
-            # a. Hadamard Product for 𝜳  [HpPSI]
-            _module = SFFTModule_dict['HadProd_PSI']
-            _func = _module.get_function('kmain')
-            HpPSI_GPU = cp.empty((FPSI, N0, N1), dtype=np.complex128)
-            _func(args=(SREF_pqij_GPU, SPixA_CFIij_GPU, SPixA_FTpq_GPU, HpPSI_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PrePSI = 1 * Re[DFT(HpPSI)], with HpPSI the Hadamard Product for 𝜳
+            PrePSI_GPU = PreGreek(SPixA_FTpq_GPU, SPixA_FIij_GPU)
 
-            # b. PrePSI = 1 * Re[DFT(HpPSI)]
-            for k in range(FPSI):
-                HpPSI_GPU[k: k+1] = cp.fft.fft2(HpPSI_GPU[k: k+1])
-            HpPSI_GPU *= SCALE
-
-            PrePSI_GPU = cp.empty((FPSI, N0, N1), dtype=np.float64)
-            PrePSI_GPU[:, :, :] = HpPSI_GPU.real
-            del HpPSI_GPU
-
-            # c. Fill Linear System with PrePSI
+            # b. Fill Linear System with PrePSI
             _module = SFFTModule_dict['FillLS_PSI']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PrePSI_GPU, LHMAT_GPU), \
@@ -308,24 +265,10 @@ class ElementalSFFTSubtract_Cupy:
             t6 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝚽  -- -- -- -- -- -- -- -- *
             
-            # a. Hadamard Product for 𝚽  [HpPHI]
-            _module = SFFTModule_dict['HadProd_PHI']
-            _func = _module.get_function('kmain')
-            HpPHI_GPU = cp.empty((FPHI, N0, N1), dtype=np.complex128)
-            _func(args=(SREF_pqp0q0_GPU, SPixA_FTpq_GPU, SPixA_CFTpq_GPU, HpPHI_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PrePHI = SCALE_L * Re[DFT(HpPHI)], with HpPHI the Hadamard Product for 𝚽
+            PrePHI_GPU = SCALE_L * PreGreek(SPixA_FTpq_GPU, SPixA_FTpq_GPU)
 
-            # b. PrePHI = SCALE_L * Re[DFT(HpPHI)]
-            for k in range(FPHI):
-                HpPHI_GPU[k: k+1] = cp.fft.fft2(HpPHI_GPU[k: k+1])
-            HpPHI_GPU *= SCALE
-
-            PrePHI_GPU = cp.empty((FPHI, N0, N1), dtype=np.float64)
-            PrePHI_GPU[:, :, :] = HpPHI_GPU.real
-            PrePHI_GPU[:, :, :] *= SCALE_L
-            del HpPHI_GPU
-
-            # c. Fill Linear System with PrePHI
+            # b. Fill Linear System with PrePHI
             _module = SFFTModule_dict['FillLS_PHI']
             _func = _module.get_function('kmain')
             _func(args=(PrePHI_GPU, LHMAT_GPU), block=TpB_PHI, grid=BpG_PHI)
@@ -336,45 +279,20 @@ class ElementalSFFTSubtract_Cupy:
             t7 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝚯 & 𝚫  -- -- -- -- -- -- -- -- *
 
-            # a1. Hadamard Product for 𝚯  [HpTHE]
-            _module = SFFTModule_dict['HadProd_THE']
-            _func = _module.get_function('kmain')
-            HpTHE_GPU = cp.empty((FTHE, N0, N1), dtype=np.complex128)
-            _func(args=(SPixA_FIij_GPU, PixA_CFJ_GPU, HpTHE_GPU), block=TpB_PIX, grid=BpG_PIX)
+            # a1. PreTHE = 1 * Re[DFT(HpTHE)], with HpTHE the Hadamard Product for 𝚯
+            PreTHE_GPU = PreGreek(SPixA_FIij_GPU, PixA_FJ_GPU[None])
 
-            # a2. Hadamard Product for 𝚫  [HpDEL]
-            _module = SFFTModule_dict['HadProd_DEL']
-            _func = _module.get_function('kmain')
-            HpDEL_GPU = cp.empty((FDEL, N0, N1), dtype=np.complex128)
-            _func(args=(SPixA_FTpq_GPU, PixA_CFJ_GPU, HpDEL_GPU), block=TpB_PIX, grid=BpG_PIX)
+            # a2. PreDEL = SCALE_L * Re[DFT(HpDEL)], with HpDEL the Hadamard Product for 𝚫
+            PreDEL_GPU = SCALE_L * PreGreek(SPixA_FTpq_GPU, PixA_FJ_GPU[None])
 
-            # b1. PreTHE = 1 * Re[DFT(HpTHE)]
-            # b2. PreDEL = SCALE_L * Re[DFT(HpDEL)]
-            for k in range(FTHE):
-                HpTHE_GPU[k: k+1] = cp.fft.fft2(HpTHE_GPU[k: k+1])
-            HpTHE_GPU[:, :, :] *= SCALE
-            
-            for k in range(FDEL):
-                HpDEL_GPU[k: k+1] = cp.fft.fft2(HpDEL_GPU[k: k+1])
-            HpDEL_GPU[:, :, :] *= SCALE
-
-            PreTHE_GPU = cp.empty((FTHE, N0, N1), dtype=np.float64)
-            PreTHE_GPU[:, :, :] = HpTHE_GPU.real
-            del HpTHE_GPU
-            
-            PreDEL_GPU = cp.empty((FDEL, N0, N1), dtype=np.float64)
-            PreDEL_GPU[:, :, :] = HpDEL_GPU.real
-            PreDEL_GPU[:, :, :] *= SCALE_L
-            del HpDEL_GPU
-            
-            # c1. Fill Linear System with PreTHE
+            # b1. Fill Linear System with PreTHE
             _module = SFFTModule_dict['FillLS_THE']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PreTHE_GPU, RHb_GPU), \
                 block=TpB_THE, grid=BpG_THE)
             del PreTHE_GPU
 
-            # c2. Fill Linear System with PreDEL
+            # b2. Fill Linear System with PreDEL
             _module = SFFTModule_dict['FillLS_DEL']
             _func = _module.get_function('kmain')
             _func(args=(PreDEL_GPU, RHb_GPU), block=TpB_DEL, grid=BpG_DEL)
@@ -506,20 +424,12 @@ class ElementalSFFTSubtract_Numpy:
         NEQ, Fijab = SFFTParam_dict['NEQ'], SFFTParam_dict['Fijab']
         NEQ_FSfree = SFFTParam_dict['NEQ_FSfree']
 
-        FOMG, FGAM = SFFTParam_dict['FOMG'], SFFTParam_dict['FGAM']
-        FTHE, FPSI = SFFTParam_dict['FTHE'], SFFTParam_dict['FPSI']
-        FPHI, FDEL = SFFTParam_dict['FPHI'], SFFTParam_dict['FDEL']
-
         # * Define First-order MultiIndex Reference
         REF_pq = np.array([(p, q) for p in range(DB+1) for q in range(DB+1-p)]).astype(np.int32)
         REF_ij = np.array([(i, j) for i in range(DK+1) for j in range(DK+1-i)]).astype(np.int32)
         REF_ab = np.array([(a_pos-w0, b_pos-w1) for a_pos in range(L0) for b_pos in range(L1)]).astype(np.int32)
 
         # * Define Second-order MultiIndex Reference
-        SREF_iji0j0 = np.array([(ij, i0j0) for ij in range(Fij) for i0j0 in range(Fij)]).astype(np.int32)
-        SREF_pqp0q0 = np.array([(pq, p0q0) for pq in range(Fpq) for p0q0 in range(Fpq)]).astype(np.int32)
-        SREF_ijpq = np.array([(ij, pq) for ij in range(Fij) for pq in range(Fpq)]).astype(np.int32)
-        SREF_pqij = np.array([(pq, ij) for pq in range(Fpq) for ij in range(Fij)]).astype(np.int32)
         SREF_ijab = np.array([(ij, ab) for ij in range(Fij) for ab in range(Fab)]).astype(np.int32)
 
         # * Define the Forbidden ij-ab Rule
@@ -582,9 +492,6 @@ class ElementalSFFTSubtract_Numpy:
         SPixA_FIij = _SPixA_FFT[1: Fij+1, :, :]
         SPixA_FTpq = _SPixA_FFT[Fij+1:, :, :]
 
-        PixA_CFJ = np.conj(PixA_FJ)
-        SPixA_CFIij = np.conj(SPixA_FIij)
-        SPixA_CFTpq = np.conj(SPixA_FTpq)
         dt2 = time.time() - t2
         dta = time.time() - ta
 
@@ -603,7 +510,8 @@ class ElementalSFFTSubtract_Numpy:
         # * Remarks
         #    a. They have consistent form: Greek(rho, eps) = PreGreek(Mod_N0(rho), Mod_N1(eps))
         #    b. PreGreek = s * Re[DFT(HpGreek)], where HpGreek = GLH * GRH and s is some real-scale.
-        #    c. Considering the subscripted variables, HpGreek / PreGreek is Complex / Real 3D with shape (F_Greek, N0, N1).
+        #    c. The linear system only reads PreGreek at shifts between two kernel elements, so PreGreek is Real 3D with shape
+        #       (F_Greek, 4*w0+1, 4*w1+1), made from one (N0, N1) product at a time.
 
         if SFFTSolution is not None:
             Solution = SFFTSolution.astype(np.float64)
@@ -612,6 +520,7 @@ class ElementalSFFTSubtract_Numpy:
             
         if SFFTSolution is None:
             tb = time.time()    
+            PreGreek = lambda GLH, GRH: DFTProducts(np, pyfftw.interfaces.numpy_fft.fft2, GLH, GRH, w0, w1, SCALE)
             
             LHMAT = np.empty((NEQ, NEQ), dtype=np.float64)
             RHb = np.empty(NEQ, dtype=np.float64)
@@ -619,19 +528,10 @@ class ElementalSFFTSubtract_Numpy:
             
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝛀  -- -- -- -- -- -- -- -- *
 
-            # a. Hadamard Product for 𝛀 [HpOMG]
-            _func = SFFTModule_dict['HadProd_OMG']
-            HpOMG = np.empty((FOMG, N0, N1), dtype=np.complex128)
-            HpOMG = _func(SREF_iji0j0=SREF_iji0j0, SPixA_FIij=SPixA_FIij, SPixA_CFIij=SPixA_CFIij, HpOMG=HpOMG)
-            
-            # b. PreOMG = SCALE * Re[DFT(HpOMG)]
-            HpOMG = SCALE * pyfftw.interfaces.numpy_fft.fft2(HpOMG)
-            
-            HpOMG = HpOMG.real
-            HpOMG *= SCALE
-            PreOMG = HpOMG
-            
-            # c. Fill Linear System with PreOMG
+            # a. PreOMG = SCALE * Re[DFT(HpOMG)], with HpOMG the Hadamard Product for 𝛀
+            PreOMG = SCALE * PreGreek(SPixA_FIij, SPixA_FIij)
+
+            # b. Fill Linear System with PreOMG
             _func = SFFTModule_dict['FillLS_OMG']
             LHMAT = _func(SREF_ijab=SREF_ijab, REF_ab=REF_ab, PreOMG=PreOMG, LHMAT=LHMAT)
             dt3 = time.time() - t3
@@ -639,18 +539,10 @@ class ElementalSFFTSubtract_Numpy:
             t4 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝜦  -- -- -- -- -- -- -- -- *
 
-            # a. Hadamard Product for 𝜦 [HpGAM]
-            _func = SFFTModule_dict['HadProd_GAM']
-            HpGAM = np.empty((FGAM, N0, N1), dtype=np.complex128)
-            HpGAM = _func(SREF_ijpq=SREF_ijpq, SPixA_FIij=SPixA_FIij, SPixA_CFTpq=SPixA_CFTpq, HpGAM=HpGAM)
+            # a. PreGAM = 1 * Re[DFT(HpGAM)], with HpGAM the Hadamard Product for 𝜦
+            PreGAM = PreGreek(SPixA_FIij, SPixA_FTpq)
 
-            # b. PreGAM = 1 * Re[DFT(HpGAM)]
-            HpGAM = SCALE * pyfftw.interfaces.numpy_fft.fft2(HpGAM)
-            
-            HpGAM = HpGAM.real 
-            PreGAM = HpGAM
-
-            # c. Fill Linear System with PreGAM
+            # b. Fill Linear System with PreGAM
             _func = SFFTModule_dict['FillLS_GAM']
             LHMAT = _func(SREF_ijab=SREF_ijab, REF_ab=REF_ab, PreGAM=PreGAM, LHMAT=LHMAT)
             dt4 = time.time() - t4
@@ -658,18 +550,10 @@ class ElementalSFFTSubtract_Numpy:
             t5 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝜳  -- -- -- -- -- -- -- -- *
 
-            # a. Hadamard Product for 𝜳  [HpPSI]
-            _func = SFFTModule_dict['HadProd_PSI']
-            HpPSI = np.empty((FPSI, N0, N1), dtype=np.complex128)
-            HpPSI = _func(SREF_pqij=SREF_pqij, SPixA_CFIij=SPixA_CFIij, SPixA_FTpq=SPixA_FTpq, HpPSI=HpPSI)
-            
-            # b. PrePSI = 1 * Re[DFT(HpPSI)]
-            HpPSI = SCALE * pyfftw.interfaces.numpy_fft.fft2(HpPSI)
+            # a. PrePSI = 1 * Re[DFT(HpPSI)], with HpPSI the Hadamard Product for 𝜳
+            PrePSI = PreGreek(SPixA_FTpq, SPixA_FIij)
 
-            HpPSI = HpPSI.real
-            PrePSI = HpPSI
-
-            # c. Fill Linear System with PrePSI
+            # b. Fill Linear System with PrePSI
             _func = SFFTModule_dict['FillLS_PSI']
             LHMAT = _func(SREF_ijab=SREF_ijab, REF_ab=REF_ab, PrePSI=PrePSI, LHMAT=LHMAT)
             dt5 = time.time() - t5
@@ -677,19 +561,10 @@ class ElementalSFFTSubtract_Numpy:
             t6 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝚽  -- -- -- -- -- -- -- -- *
             
-            # a. Hadamard Product for 𝚽  [HpPHI]
-            _func = SFFTModule_dict['HadProd_PHI']
-            HpPHI = np.empty((FPHI, N0, N1), dtype=np.complex128)
-            HpPHI = _func(SREF_pqp0q0=SREF_pqp0q0, SPixA_FTpq=SPixA_FTpq, SPixA_CFTpq=SPixA_CFTpq, HpPHI=HpPHI)
+            # a. PrePHI = SCALE_L * Re[DFT(HpPHI)], with HpPHI the Hadamard Product for 𝚽
+            PrePHI = SCALE_L * PreGreek(SPixA_FTpq, SPixA_FTpq)
 
-            # b. PrePHI = SCALE_L * Re[DFT(HpPHI)]
-            HpPHI = SCALE * pyfftw.interfaces.numpy_fft.fft2(HpPHI)
-            
-            HpPHI = HpPHI.real
-            HpPHI *= SCALE_L
-            PrePHI = HpPHI
-
-            # c. Fill Linear System with PrePHI
+            # b. Fill Linear System with PrePHI
             _func = SFFTModule_dict['FillLS_PHI']
             LHMAT = _func(PrePHI=PrePHI, LHMAT=LHMAT)
 
@@ -698,33 +573,17 @@ class ElementalSFFTSubtract_Numpy:
             t7 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝚯 & 𝚫  -- -- -- -- -- -- -- -- *
 
-            # a1. Hadamard Product for 𝚯  [HpTHE]
-            _func = SFFTModule_dict['HadProd_THE']
-            HpTHE = np.empty((FTHE, N0, N1), dtype=np.complex128)
-            HpTHE = _func(SPixA_FIij=SPixA_FIij, PixA_CFJ=PixA_CFJ, HpTHE=HpTHE)
+            # a1. PreTHE = 1 * Re[DFT(HpTHE)], with HpTHE the Hadamard Product for 𝚯
+            PreTHE = PreGreek(SPixA_FIij, PixA_FJ[None])
 
-            # a2. Hadamard Product for 𝚫  [HpDEL]
-            _func = SFFTModule_dict['HadProd_DEL']
-            HpDEL = np.empty((FDEL, N0, N1), dtype=np.complex128)
-            HpDEL = _func(SPixA_FTpq=SPixA_FTpq, PixA_CFJ=PixA_CFJ, HpDEL=HpDEL)
-            
-            # b1. PreTHE = 1 * Re[DFT(HpTHE)]
-            # b2. PreDEL = SCALE_L * Re[DFT(HpDEL)]
-            HpTHE = SCALE * pyfftw.interfaces.numpy_fft.fft2(HpTHE)
-            HpDEL = SCALE * pyfftw.interfaces.numpy_fft.fft2(HpDEL)
-            
-            HpTHE = HpTHE.real
-            PreTHE = HpTHE
+            # a2. PreDEL = SCALE_L * Re[DFT(HpDEL)], with HpDEL the Hadamard Product for 𝚫
+            PreDEL = SCALE_L * PreGreek(SPixA_FTpq, PixA_FJ[None])
 
-            HpDEL = HpDEL.real
-            HpDEL *= SCALE_L
-            PreDEL = HpDEL
-            
-            # c1. Fill Linear System with PreTHE
+            # b1. Fill Linear System with PreTHE
             _func = SFFTModule_dict['FillLS_THE']
             RHb = _func(SREF_ijab=SREF_ijab, REF_ab=REF_ab, PreTHE=PreTHE, RHb=RHb)
 
-            # c2. Fill Linear System with PreDEL
+            # b2. Fill Linear System with PreDEL
             _func = SFFTModule_dict['FillLS_DEL']
             RHb = _func(PreDEL=PreDEL, RHb=RHb)
             dt7 = time.time() - t7
@@ -965,10 +824,6 @@ class ElementalSFFTSubtract_PureCupy:
 
         NEQ, Fijab = SFFTParam_dict['NEQ'], SFFTParam_dict['Fijab']
         NEQ_FSfree = SFFTParam_dict['NEQ_FSfree']
-
-        FOMG, FGAM = SFFTParam_dict['FOMG'], SFFTParam_dict['FGAM']
-        FTHE, FPSI = SFFTParam_dict['FTHE'], SFFTParam_dict['FPSI']
-        FPHI, FDEL = SFFTParam_dict['FPHI'], SFFTParam_dict['FDEL']
         
         # * Grid-Block-Thread Managaement [Pixel-Level]
         GPUManage = lambda NT: ((NT-1)//MaxThreadPerB + 1, min(NT, MaxThreadPerB))
@@ -982,10 +837,6 @@ class ElementalSFFTSubtract_PureCupy:
         REF_ab_GPU = cp.array([(a_pos-w0, b_pos-w1) for a_pos in range(L0) for b_pos in range(L1)], dtype=cp.int32)
 
         # * Define Second-order MultiIndex Reference
-        SREF_iji0j0_GPU = cp.array([(ij, i0j0) for ij in range(Fij) for i0j0 in range(Fij)], dtype=cp.int32)
-        SREF_pqp0q0_GPU = cp.array([(pq, p0q0) for pq in range(Fpq) for p0q0 in range(Fpq)], dtype=cp.int32)
-        SREF_ijpq_GPU = cp.array([(ij, pq) for ij in range(Fij) for pq in range(Fpq)], dtype=cp.int32)
-        SREF_pqij_GPU = cp.array([(pq, ij) for pq in range(Fpq) for ij in range(Fij)], dtype=cp.int32)
         SREF_ijab_GPU = cp.array([(ij, ab) for ij in range(Fij) for ab in range(Fab)], dtype=cp.int32)
 
         # * Define the Forbidden ij-ab Rule
@@ -1036,7 +887,7 @@ class ElementalSFFTSubtract_PureCupy:
 
         t2 = time.time()
 
-        # * Make DFT of J, Iij, Tpq and their conjugates
+        # * Make DFT of J, Iij, Tpq
         PixA_FJ_GPU = cp.empty((N0, N1), dtype=cp.complex128)
         PixA_FJ_GPU[:, :] = PixA_J_GPU.astype(cp.complex128)
         PixA_FJ_GPU[:, :] = cp.fft.fft2(PixA_FJ_GPU)
@@ -1057,9 +908,6 @@ class ElementalSFFTSubtract_PureCupy:
         del SPixA_Iij_GPU
         del SPixA_Tpq_GPU
 
-        PixA_CFJ_GPU = cp.conj(PixA_FJ_GPU)
-        SPixA_CFIij_GPU = cp.conj(SPixA_FIij_GPU)
-        SPixA_CFTpq_GPU = cp.conj(SPixA_FTpq_GPU)
         dt2 = time.time() - t2
         dta = time.time() - ta
 
@@ -1078,7 +926,8 @@ class ElementalSFFTSubtract_PureCupy:
         # * Remarks
         #    a. They have consistent form: Greek(rho, eps) = PreGreek(Mod_N0(rho), Mod_N1(eps))
         #    b. PreGreek = s * Re[DFT(HpGreek)], where HpGreek = GLH * GRH and s is some real-scale.
-        #    c. Considering the subscripted variables, HpGreek / PreGreek is Complex / Real 3D with shape (F_Greek, N0, N1).
+        #    c. The linear system only reads PreGreek at shifts between two kernel elements, so PreGreek is Real 3D with shape
+        #       (F_Greek, 4*w0+1, 4*w1+1), made from one (N0, N1) product at a time.
         
         if SFFTSolution_GPU is not None:
             assert SFFTSolution_GPU.dtype == cp.float64
@@ -1088,6 +937,7 @@ class ElementalSFFTSubtract_PureCupy:
 
         if SFFTSolution_GPU is None:
             tb = time.time()
+            PreGreek = lambda GLH, GRH: DFTProducts(cp, cp.fft.fft2, GLH, GRH, w0, w1, SCALE)
             # * Grid-Block-Thread Managaement [for Greek]
             BpG_OMG0, TpB_OMG0 = GPUManage(Fijab)
             BpG_OMG1, TpB_OMG1 = GPUManage(Fijab)
@@ -1117,24 +967,10 @@ class ElementalSFFTSubtract_PureCupy:
 
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝛀  -- -- -- -- -- -- -- -- *
 
-            # a. Hadamard Product for 𝛀 [HpOMG]
-            _module = SFFTModule_dict['HadProd_OMG']
-            _func = _module.get_function('kmain')
-            HpOMG_GPU = cp.empty((FOMG, N0, N1), dtype=cp.complex128)
-            _func(args=(SREF_iji0j0_GPU, SPixA_FIij_GPU, SPixA_CFIij_GPU, HpOMG_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PreOMG = SCALE * Re[DFT(HpOMG)], with HpOMG the Hadamard Product for 𝛀
+            PreOMG_GPU = SCALE * PreGreek(SPixA_FIij_GPU, SPixA_FIij_GPU)
 
-            # b. PreOMG = SCALE * Re[DFT(HpOMG)]
-            for k in range(FOMG):
-                HpOMG_GPU[k: k+1] = cp.fft.fft2(HpOMG_GPU[k: k+1])
-            HpOMG_GPU *= SCALE
-
-            PreOMG_GPU = cp.empty((FOMG, N0, N1), dtype=cp.float64)
-            PreOMG_GPU[:, :, :] = HpOMG_GPU.real
-            PreOMG_GPU[:, :, :] *= SCALE
-            del HpOMG_GPU
-
-            # c. Fill Linear System with PreOMG
+            # b. Fill Linear System with PreOMG
             _module = SFFTModule_dict['FillLS_OMG']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PreOMG_GPU, LHMAT_GPU), \
@@ -1146,23 +982,10 @@ class ElementalSFFTSubtract_PureCupy:
             t4 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝜦  -- -- -- -- -- -- -- -- *
 
-            # a. Hadamard Product for 𝜦 [HpGAM]
-            _module = SFFTModule_dict['HadProd_GAM']
-            _func = _module.get_function('kmain')
-            HpGAM_GPU = cp.empty((FGAM, N0, N1), dtype=cp.complex128)
-            _func(args=(SREF_ijpq_GPU, SPixA_FIij_GPU, SPixA_CFTpq_GPU, HpGAM_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PreGAM = 1 * Re[DFT(HpGAM)], with HpGAM the Hadamard Product for 𝜦
+            PreGAM_GPU = PreGreek(SPixA_FIij_GPU, SPixA_FTpq_GPU)
 
-            # b. PreGAM = 1 * Re[DFT(HpGAM)]
-            for k in range(FGAM):
-                HpGAM_GPU[k: k+1] = cp.fft.fft2(HpGAM_GPU[k: k+1])
-            HpGAM_GPU *= SCALE
-
-            PreGAM_GPU = cp.empty((FGAM, N0, N1), dtype=cp.float64)
-            PreGAM_GPU[:, :, :] = HpGAM_GPU.real
-            del HpGAM_GPU
-
-            # c. Fill Linear System with PreGAM
+            # b. Fill Linear System with PreGAM
             _module = SFFTModule_dict['FillLS_GAM']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PreGAM_GPU, LHMAT_GPU), \
@@ -1174,23 +997,10 @@ class ElementalSFFTSubtract_PureCupy:
             t5 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝜳  -- -- -- -- -- -- -- -- *
             
-            # a. Hadamard Product for 𝜳  [HpPSI]
-            _module = SFFTModule_dict['HadProd_PSI']
-            _func = _module.get_function('kmain')
-            HpPSI_GPU = cp.empty((FPSI, N0, N1), dtype=cp.complex128)
-            _func(args=(SREF_pqij_GPU, SPixA_CFIij_GPU, SPixA_FTpq_GPU, HpPSI_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PrePSI = 1 * Re[DFT(HpPSI)], with HpPSI the Hadamard Product for 𝜳
+            PrePSI_GPU = PreGreek(SPixA_FTpq_GPU, SPixA_FIij_GPU)
 
-            # b. PrePSI = 1 * Re[DFT(HpPSI)]
-            for k in range(FPSI):
-                HpPSI_GPU[k: k+1] = cp.fft.fft2(HpPSI_GPU[k: k+1])
-            HpPSI_GPU *= SCALE
-
-            PrePSI_GPU = cp.empty((FPSI, N0, N1), dtype=cp.float64)
-            PrePSI_GPU[:, :, :] = HpPSI_GPU.real
-            del HpPSI_GPU
-
-            # c. Fill Linear System with PrePSI
+            # b. Fill Linear System with PrePSI
             _module = SFFTModule_dict['FillLS_PSI']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PrePSI_GPU, LHMAT_GPU), \
@@ -1202,24 +1012,10 @@ class ElementalSFFTSubtract_PureCupy:
             t6 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝚽  -- -- -- -- -- -- -- -- *
             
-            # a. Hadamard Product for 𝚽  [HpPHI]
-            _module = SFFTModule_dict['HadProd_PHI']
-            _func = _module.get_function('kmain')
-            HpPHI_GPU = cp.empty((FPHI, N0, N1), dtype=cp.complex128)
-            _func(args=(SREF_pqp0q0_GPU, SPixA_FTpq_GPU, SPixA_CFTpq_GPU, HpPHI_GPU), \
-                block=TpB_PIX, grid=BpG_PIX)
+            # a. PrePHI = SCALE_L * Re[DFT(HpPHI)], with HpPHI the Hadamard Product for 𝚽
+            PrePHI_GPU = SCALE_L * PreGreek(SPixA_FTpq_GPU, SPixA_FTpq_GPU)
 
-            # b. PrePHI = SCALE_L * Re[DFT(HpPHI)]
-            for k in range(FPHI):
-                HpPHI_GPU[k: k+1] = cp.fft.fft2(HpPHI_GPU[k: k+1])
-            HpPHI_GPU *= SCALE
-
-            PrePHI_GPU = cp.empty((FPHI, N0, N1), dtype=cp.float64)
-            PrePHI_GPU[:, :, :] = HpPHI_GPU.real
-            PrePHI_GPU[:, :, :] *= SCALE_L
-            del HpPHI_GPU
-
-            # c. Fill Linear System with PrePHI
+            # b. Fill Linear System with PrePHI
             _module = SFFTModule_dict['FillLS_PHI']
             _func = _module.get_function('kmain')
             _func(args=(PrePHI_GPU, LHMAT_GPU), block=TpB_PHI, grid=BpG_PHI)
@@ -1230,45 +1026,20 @@ class ElementalSFFTSubtract_PureCupy:
             t7 = time.time()
             # * -- -- -- -- -- -- -- -- Establish Linear System through 𝚯 & 𝚫  -- -- -- -- -- -- -- -- *
 
-            # a1. Hadamard Product for 𝚯  [HpTHE]
-            _module = SFFTModule_dict['HadProd_THE']
-            _func = _module.get_function('kmain')
-            HpTHE_GPU = cp.empty((FTHE, N0, N1), dtype=cp.complex128)
-            _func(args=(SPixA_FIij_GPU, PixA_CFJ_GPU, HpTHE_GPU), block=TpB_PIX, grid=BpG_PIX)
+            # a1. PreTHE = 1 * Re[DFT(HpTHE)], with HpTHE the Hadamard Product for 𝚯
+            PreTHE_GPU = PreGreek(SPixA_FIij_GPU, PixA_FJ_GPU[None])
 
-            # a2. Hadamard Product for 𝚫  [HpDEL]
-            _module = SFFTModule_dict['HadProd_DEL']
-            _func = _module.get_function('kmain')
-            HpDEL_GPU = cp.empty((FDEL, N0, N1), dtype=cp.complex128)
-            _func(args=(SPixA_FTpq_GPU, PixA_CFJ_GPU, HpDEL_GPU), block=TpB_PIX, grid=BpG_PIX)
+            # a2. PreDEL = SCALE_L * Re[DFT(HpDEL)], with HpDEL the Hadamard Product for 𝚫
+            PreDEL_GPU = SCALE_L * PreGreek(SPixA_FTpq_GPU, PixA_FJ_GPU[None])
 
-            # b1. PreTHE = 1 * Re[DFT(HpTHE)]
-            # b2. PreDEL = SCALE_L * Re[DFT(HpDEL)]
-            for k in range(FTHE):
-                HpTHE_GPU[k: k+1] = cp.fft.fft2(HpTHE_GPU[k: k+1])
-            HpTHE_GPU[:, :, :] *= SCALE
-            
-            for k in range(FDEL):
-                HpDEL_GPU[k: k+1] = cp.fft.fft2(HpDEL_GPU[k: k+1])
-            HpDEL_GPU[:, :, :] *= SCALE
-
-            PreTHE_GPU = cp.empty((FTHE, N0, N1), dtype=cp.float64)
-            PreTHE_GPU[:, :, :] = HpTHE_GPU.real
-            del HpTHE_GPU
-            
-            PreDEL_GPU = cp.empty((FDEL, N0, N1), dtype=cp.float64)
-            PreDEL_GPU[:, :, :] = HpDEL_GPU.real
-            PreDEL_GPU[:, :, :] *= SCALE_L
-            del HpDEL_GPU
-            
-            # c1. Fill Linear System with PreTHE
+            # b1. Fill Linear System with PreTHE
             _module = SFFTModule_dict['FillLS_THE']
             _func = _module.get_function('kmain')
             _func(args=(SREF_ijab_GPU, REF_ab_GPU, PreTHE_GPU, RHb_GPU), \
                 block=TpB_THE, grid=BpG_THE)
             del PreTHE_GPU
 
-            # c2. Fill Linear System with PreDEL
+            # b2. Fill Linear System with PreDEL
             _module = SFFTModule_dict['FillLS_DEL']
             _func = _module.get_function('kmain')
             _func(args=(PreDEL_GPU, RHb_GPU), block=TpB_DEL, grid=BpG_DEL)
